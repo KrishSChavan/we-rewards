@@ -67,6 +67,22 @@
           wrapped as a native iOS build (capacitor.config.json), so nothing
           public may claim an app does not exist.
 
+       5. The WebPage node says what THIS URL is and when it last changed. Its
+          dates match PAGE_DATES['/'] in src/lib/seo.js, which also feeds the
+          sitemap; bump both when the landing copy changes.
+
+       One top-level block per node rather than one @graph: the two say the
+       same thing to Google, but simpler parsers (link unfurlers, SEO auditors,
+       LLM fetchers) only read top-level nodes, and an Organization inside a
+       @graph was invisible to them.
+
+       The Organization's empty sameAs list is a SLOT, not an empty list by
+       choice. serveShell (server.js) swaps it for SOCIAL_PROFILES via
+       stampSameAs (seo.js), the same source the server-rendered pages read.
+       Keep its exact spelling (SAMEAS_SLOT), and never write that spelling
+       anywhere else in this file, comments included: the swap takes the
+       first match.
+
        The ld+json blocks are DATA, never executed, so helmet's
        `script-src 'self'` does not block them (verified against the live policy,
        not assumed). Keep them free of any literal `</script`.
@@ -90,46 +106,67 @@
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "Organization",
-        "@id": "https://we-rewards.com/#organization",
-        "name": "WeRewards",
-        "alternateName": ["We Rewards", "we-rewards", "WeRewards Penn State"],
-        "url": "https://we-rewards.com/",
-        "email": "contactwerewards@gmail.com",
-        "description": "WeRewards is a free rewards program for students at local restaurants, cafes and food spots around Penn State in State College, Pennsylvania.",
-        "logo": {
-          "@type": "ImageObject",
-          "url": "https://we-rewards.com/icons/icon-512.png",
-          "width": 512,
-          "height": 512
-        },
-        "image": "https://we-rewards.com/icons/og-image.png",
-        "areaServed": { "@type": "Place", "name": "State College, Pennsylvania" }
-      },
-      {
-        "@type": "WebSite",
-        "@id": "https://we-rewards.com/#website",
-        "url": "https://we-rewards.com/",
-        "name": "WeRewards",
-        "alternateName": ["We Rewards", "we-rewards.com"],
-        "inLanguage": "en-US",
-        "publisher": { "@id": "https://we-rewards.com/#organization" }
-      },
-      {
-        "@type": "WebApplication",
-        "@id": "https://we-rewards.com/#app",
-        "name": "WeRewards",
-        "alternateName": "We Rewards",
-        "url": "https://we-rewards.com/",
-        "applicationCategory": "LifestyleApplication",
-        "operatingSystem": "Any device with a web browser",
-        "browserRequirements": "Works in any modern web browser.",
-        "publisher": { "@id": "https://we-rewards.com/#organization" },
-        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
-      }
-    ]
+    "@type": "WebPage",
+    "@id": "https://we-rewards.com/#webpage",
+    "url": "https://we-rewards.com/",
+    "name": "WeRewards | Penn State student rewards app, State College PA",
+    "headline": "Eat local. Earn points. Eat free.",
+    "description": "WeRewards (We Rewards) is the free student rewards app for Penn State. Earn points at local State College spots and redeem them for free food. Free to join.",
+    "inLanguage": "en-US",
+    "isPartOf": { "@id": "https://we-rewards.com/#website" },
+    "about": { "@id": "https://we-rewards.com/#organization" },
+    "publisher": { "@id": "https://we-rewards.com/#organization" },
+    "author": { "@id": "https://we-rewards.com/#organization" },
+    "datePublished": "2026-07-09",
+    "dateModified": "2026-10-21"
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    "@id": "https://we-rewards.com/#organization",
+    "name": "WeRewards",
+    "alternateName": ["We Rewards", "we-rewards", "WeRewards Penn State"],
+    "url": "https://we-rewards.com/",
+    "email": "contactwerewards@gmail.com",
+    "description": "WeRewards is a free rewards program for students at local restaurants, cafes and food spots around Penn State in State College, Pennsylvania.",
+    "logo": {
+      "@type": "ImageObject",
+      "url": "https://we-rewards.com/icons/icon-512.png",
+      "width": 512,
+      "height": 512
+    },
+    "image": "https://we-rewards.com/icons/og-image.png",
+    "areaServed": { "@type": "Place", "name": "State College, Pennsylvania" },
+    "sameAs": []
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "@id": "https://we-rewards.com/#website",
+    "url": "https://we-rewards.com/",
+    "name": "WeRewards",
+    "alternateName": ["We Rewards", "we-rewards.com"],
+    "inLanguage": "en-US",
+    "publisher": { "@id": "https://we-rewards.com/#organization" }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "@id": "https://we-rewards.com/#app",
+    "name": "WeRewards",
+    "alternateName": "We Rewards",
+    "url": "https://we-rewards.com/",
+    "applicationCategory": "LifestyleApplication",
+    "operatingSystem": "Any device with a web browser",
+    "browserRequirements": "Works in any modern web browser.",
+    "publisher": { "@id": "https://we-rewards.com/#organization" },
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
   }
   </script>
   <meta name="theme-color" content="#12294b" />
@@ -219,9 +256,12 @@
       <main class="hero">
         <div class="hero-copy">
           <h1>EAT LOCAL.<br />EARN POINTS.<br /><span class="hl">EAT FREE.</span></h1>
+          <!-- The first sentence is a definition on purpose ("WeRewards is
+               ..."): it is the line search engines and AI answers lift whole
+               when someone asks what WeRewards is. -->
           <p class="hero-sub">
-            Collect points every time you grab food at local spots around Penn State,
-            then trade them in for free stuff. Nothing to keep track of.
+            WeRewards is a free student rewards program for local food spots around Penn State.
+            Collect points every time you grab food, then trade them in for free stuff.
           </p>
           <!-- Camera-scanned punch link waiting to be claimed: app.js unhides
                this so the student knows signing in finishes the punch. -->
@@ -335,18 +375,21 @@
                head. It is a sentence a person can read, not a keyword line. -->
           <p class="footer-tag">WeRewards, also written We Rewards, is made in State College for Penn State students &amp; the local spots that feed them.</p>
         </div>
-        <!-- These four links are also how a crawler finds the server-rendered
+        <!-- These links are also how a crawler finds the server-rendered
              pages at all: nothing else on this document points at them, and a
              page nothing links to is a page Google has to be told about twice
-             (sitemap AND request-indexing) before it ever gets crawled. -->
+             (sitemap AND request-indexing) before it ever gets crawled. About
+             and Contact (/support) are here so every page says who runs the
+             site and how to write to them. -->
         <nav class="footer-links" aria-label="Footer">
           <a href="/spots">All spots</a>
           <a href="/how-it-works">How it works</a>
           <a href="/faq">FAQ</a>
           <a href="/join">Partner with us</a>
+          <a href="/about">About</a>
+          <a href="/support">Contact</a>
           <a href="/legal/student-terms-of-service.html" target="_blank" rel="noopener">Terms of Service</a>
           <a href="/legal/student-privacy-policy.html" target="_blank" rel="noopener">Privacy Policy</a>
-          <a href="mailto:contactwerewards@gmail.com">Contact</a>
         </nav>
       </div>
       <p class="footer-legal">© 2026 WeRewards · Questions? <a href="mailto:contactwerewards@gmail.com">contactwerewards@gmail.com</a></p>

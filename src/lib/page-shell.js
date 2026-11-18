@@ -29,7 +29,7 @@
  * COPY RULE: no em dashes in anything a visitor reads. Comments are exempt.
  */
 
-import { CANONICAL_ORIGIN, absoluteUrl } from './seo.js';
+import { CANONICAL_ORIGIN, absoluteUrl, isoDay, socialProfiles } from './seo.js';
 
 /** HTML text escaping. Most values passed through here are vendor-authored. */
 export function escapeHtml(value) {
@@ -143,8 +143,11 @@ footer.site a { color: var(--muted); margin-right: 14px; }
  * a JSON string and reads back as the same character, so the structured data is
  * unchanged and the parser never sees a closing tag. `&` goes too, so the text
  * cannot be mangled by entity decoding on the way back in.
+ *
+ * Exported for src/lib/support-page.js, which has its own document but must
+ * embed structured data the same safe way.
  */
-function jsonLdScript(node) {
+export function jsonLdScript(node) {
   const json = JSON.stringify(node)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
@@ -158,11 +161,21 @@ function jsonLdScript(node) {
  * `canonical`, `og:url` and every JSON-LD `@id` are ABSOLUTE and built from
  * CANONICAL_ORIGIN, never from the request's host. That is precisely what stops
  * the staging dyno from claiming these pages as its own if it is ever crawled.
+ *
+ * Every indexable page gets a WebPage node FIRST, ahead of whatever the caller
+ * passes. `heading` is the page's H1 (the WebPage headline; the title is used
+ * when it is missing) and `dates` is { published, modified } from PAGE_DATES or
+ * the record behind the page. A `noindex` page gets none: structured data on a
+ * page that is kept out of the index buys nothing, and the NFC tag landing
+ * (tap-page.js) promises /tap.js is the only <script> it carries.
  */
-export function layout({ path, title, description, body, jsonLd, noindex = false, scripts = [] }) {
+export function layout({ path, title, heading, description, dates, body, jsonLd, noindex = false, scripts = [] }) {
   const url = absoluteUrl(path);
   const ogImage = absoluteUrl('/icons/og-image.png');
-  const blocks = (Array.isArray(jsonLd) ? jsonLd : [jsonLd])
+  const blocks = [
+    noindex ? null : webPageJsonLd({ path, title, heading, description, dates }),
+    ...(Array.isArray(jsonLd) ? jsonLd : [jsonLd]),
+  ]
     .filter(Boolean)
     .map(jsonLdScript)
     .join('\n  ');
@@ -226,9 +239,9 @@ ${body}
         <a href="/">Home</a><a href="/spots">All spots</a><a href="/how-it-works">How it works</a><a href="/faq">FAQ</a><a href="/join">Partner with us</a>
       </p>
       <p>
-        <a href="/legal/student-terms-of-service.html">Terms of Service</a><a href="/legal/student-privacy-policy.html">Privacy Policy</a>
+        <a href="/about">About</a><a href="/support">Contact</a><a href="/legal/student-terms-of-service.html">Terms of Service</a><a href="/legal/student-privacy-policy.html">Privacy Policy</a>
       </p>
-      <p>Questions? contactwerewards@gmail.com</p>
+      <p>Questions? <a href="mailto:contactwerewards@gmail.com">contactwerewards@gmail.com</a></p>
     </div>
   </footer>
 ${scriptTags}</body>
@@ -264,14 +277,47 @@ export function organizationJsonLd() {
     description:
       'WeRewards is a free rewards program for students at local restaurants, cafes and food spots around Penn State in State College, Pennsylvania.',
     areaServed: { '@type': 'Place', name: 'State College, Pennsylvania' },
-    // Filled from SOCIAL_PROFILES (comma separated URLs). Empty until the
-    // accounts exist: sameAs is the property Google uses to decide that two
-    // names are one entity, so a wrong URL here is worse than no URL.
-    sameAs: (process.env.SOCIAL_PROFILES || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    // Filled from SOCIAL_PROFILES (see socialProfiles in seo.js). Empty until
+    // the accounts exist. The landing page's own Organization node reads the
+    // same variable through SAMEAS_SLOT, so the two can never disagree.
+    sameAs: socialProfiles(),
   };
+}
+
+/**
+ * The page-level node: what this URL is, who publishes it, and when it was
+ * published and last changed.
+ *
+ * WebPage, not Article or BlogPosting. Nothing on this site is an article: the
+ * pages are a directory, a how-to, an FAQ and an about page, and structured data
+ * that claims a different kind of content than the page shows is the thing
+ * Google treats as spammy markup. WebPage carries the same fields an Article
+ * would (headline, author, datePublished, dateModified), and it is the type the
+ * /join page already declares.
+ *
+ * author and publisher are the Organization by @id: the copy is written by the
+ * company, not signed by a person.
+ */
+export function webPageJsonLd({ path, title, heading, description, dates } = {}) {
+  const url = absoluteUrl(path);
+  const node = {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    '@id': `${url}#webpage`,
+    url,
+    name: title,
+    headline: heading || title,
+    description,
+    inLanguage: 'en-US',
+    isPartOf: { '@id': `${CANONICAL_ORIGIN}/#website` },
+    publisher: { '@id': `${CANONICAL_ORIGIN}/#organization` },
+    author: { '@id': `${CANONICAL_ORIGIN}/#organization` },
+  };
+  const published = isoDay(dates?.published);
+  const modified = isoDay(dates?.modified);
+  if (published) node.datePublished = published;
+  if (modified) node.dateModified = modified;
+  return node;
 }
 
 /** The site node, so "WeRewards" and "We Rewards" resolve to one website. */

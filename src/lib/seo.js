@@ -150,16 +150,45 @@ export function escapeXml(value) {
 }
 
 /**
- * A urlset sitemap from site-root-relative paths.
+ * A date as `YYYY-MM-DD`, or null for anything that is not a real date.
  *
- * No `<lastmod>`, `<changefreq>` or `<priority>`: Google ignores the last two
- * outright, and a `lastmod` it decides is untrustworthy (every URL stamped with
- * the deploy time, which is what this app could honestly produce) gets the whole
- * signal discarded. An accurate small sitemap beats a decorated one.
+ * Day precision on purpose. It is a valid W3C datetime for both `<lastmod>` and
+ * schema.org's dateModified, it reads the same whether the source was a
+ * hand-kept string or a timestamptz, and nothing here changes often enough for
+ * the hour to matter.
  */
-export function sitemapXml(paths) {
-  const urls = paths
-    .map((p) => `  <url><loc>${escapeXml(absoluteUrl(p))}</loc></url>`)
+export function isoDay(value) {
+  if (value == null || value === '') return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
+/** The latest of several dates as `YYYY-MM-DD`, ignoring missing ones. Null if none. */
+export function latestDay(...values) {
+  const days = values.map(isoDay).filter(Boolean).sort();
+  return days.length ? days[days.length - 1] : null;
+}
+
+/**
+ * A urlset sitemap. Each entry is a site-root-relative path, or
+ * `{ path, lastmod }`.
+ *
+ * `<lastmod>` only where the date is REAL: a record's own modification time
+ * (spot pages, see spotLastmod in spots-page.js) or the hand-kept copy date in
+ * PAGE_DATES below. Never the deploy or build time. That is the lastmod Google
+ * learns to distrust, because every URL changes at once whether its content did
+ * or not, and once it decides the signal is noise it discards it for the whole
+ * sitemap. An entry with no honest date gets no `<lastmod>` at all.
+ *
+ * Still no `<changefreq>` or `<priority>`: Google ignores both outright.
+ */
+export function sitemapXml(entries) {
+  const urls = entries
+    .map((e) => {
+      const { path, lastmod } = typeof e === 'string' ? { path: e, lastmod: null } : e;
+      const day = isoDay(lastmod);
+      return `  <url><loc>${escapeXml(absoluteUrl(path))}</loc>${day ? `<lastmod>${day}</lastmod>` : ''}</url>`;
+    })
     .join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -174,7 +203,9 @@ ${urls}
  * `/legal/*` is included on purpose even though nobody searches for a terms of
  * service: they are real, permanent, publicly reachable pages, and an
  * "organisation that publishes its terms" is one of the small signals that
- * separates a real business from a parked domain.
+ * separates a real business from a parked domain. `/about` and `/support` are
+ * here for the same reason: a site with no visible owner and no way to write to
+ * it reads as anonymous.
  */
 export const STATIC_SITEMAP_PATHS = [
   '/',
@@ -182,6 +213,105 @@ export const STATIC_SITEMAP_PATHS = [
   '/faq',
   '/spots',
   '/join',
+  '/about',
+  '/support',
   '/legal/student-terms-of-service.html',
   '/legal/student-privacy-policy.html',
 ];
+
+/**
+ * When each static page was first committed and when its visible copy last
+ * changed, as `YYYY-MM-DD`. Feeds the sitemap's `<lastmod>` and every page's
+ * WebPage datePublished / dateModified.
+ *
+ * HAND-KEPT, because that is the only honest source. These pages are files in
+ * the slug, and the only dates a dyno could compute for them are the build time
+ * and file mtimes (which a Heroku build resets to checkout), both of which are
+ * the deploy-time stamp the sitemap comment above refuses. So the date lives
+ * here and moves with the copy: CHANGE WHAT A VISITOR READS ON ONE OF THESE
+ * PAGES, BUMP ITS `modified` IN THE SAME COMMIT. A footer link or a style tweak
+ * is not a modification; a reworded paragraph is.
+ *
+ * `published` is the day the page was first committed (git history), except the
+ * legal pages, which carry their own Effective Date. `/spots` is the floor for
+ * the index: the route takes the later of this and its newest spot.
+ */
+export const PAGE_DATES = {
+  '/': { published: '2026-07-09', modified: '2026-10-21' },
+  '/how-it-works': { published: '2026-09-02', modified: '2026-10-21' },
+  '/faq': { published: '2026-09-02', modified: '2026-10-21' },
+  '/spots': { published: '2026-09-02', modified: '2026-10-21' },
+  '/join': { published: '2026-07-18', modified: '2026-10-21' },
+  '/about': { published: '2026-10-21', modified: '2026-10-21' },
+  '/support': { published: '2026-10-06', modified: '2026-10-21' },
+  // Both carry "Effective Date: July 29, 2026 · Last Updated: October 18, 2026"
+  // at the top of the document. Bump these when that line changes.
+  '/legal/student-terms-of-service.html': { published: '2026-07-29', modified: '2026-10-18' },
+  '/legal/student-privacy-policy.html': { published: '2026-07-29', modified: '2026-10-18' },
+};
+
+/** The static sitemap entries, each with its hand-kept lastmod. */
+export function staticSitemapEntries() {
+  return STATIC_SITEMAP_PATHS.map((path) => ({ path, lastmod: PAGE_DATES[path]?.modified ?? null }));
+}
+
+/**
+ * The company profiles the Organization node names in `sameAs`, from
+ * SOCIAL_PROFILES (comma separated). Empty until the accounts exist.
+ *
+ * sameAs is the property that tells a search engine "this site and that
+ * profile are one entity", so a wrong URL is worse than none: only list
+ * profiles the company actually owns. Anything that does not parse as an
+ * absolute http(s) URL is dropped rather than published.
+ */
+export function socialProfiles() {
+  return (process.env.SOCIAL_PROFILES || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => {
+      try {
+        const u = new URL(s);
+        return u.protocol === 'https:' || u.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    });
+}
+
+/**
+ * The landing page's sameAs slot.
+ *
+ * public/student/index.html is a hand-authored static shell, so its
+ * Organization node cannot call socialProfiles() itself. It carries this exact
+ * string instead, and serveShell (server.js) swaps it for the configured list on
+ * the way out. Left unconfigured, the empty array is still valid JSON-LD, so a
+ * shell served without the stamp is never broken, only unlinked.
+ */
+export const SAMEAS_SLOT = '"sameAs": []';
+
+/** `html` with the sameAs slot filled from `profiles`, escaped for a <script> block. */
+export function stampSameAs(html, profiles = socialProfiles()) {
+  if (!profiles.length) return html;
+  const json = JSON.stringify(profiles)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+  return html.replace(SAMEAS_SLOT, `"sameAs": ${json}`);
+}
+
+/**
+ * The IndexNow key from INDEXNOW_KEY, or null when unset or malformed.
+ *
+ * IndexNow (Bing, Yandex, Seznam, Naver; Google does not take part) lets a site
+ * announce changed URLs instead of waiting to be recrawled. The protocol proves
+ * ownership by fetching `/<key>.txt` from this origin and expecting the key as
+ * the body, so the key is public by design and is not a secret. The format is
+ * the spec's: 8 to 128 characters of a-z, A-Z, 0-9 and dashes, which is also
+ * what makes it safe to match against a request path.
+ *
+ * scripts/indexnow-ping.js does the announcing, by hand after a deploy.
+ */
+export function indexNowKey() {
+  const key = (process.env.INDEXNOW_KEY || '').trim();
+  return /^[A-Za-z0-9-]{8,128}$/.test(key) ? key : null;
+}

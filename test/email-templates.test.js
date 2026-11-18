@@ -272,24 +272,18 @@ test('a multi-location application is acknowledged as one, not as a single shop'
 
 /* ---------- the re-engagement pair (migration-064) ---------- */
 
-test('only a reminder tier that names a real fact may be emailed', () => {
-  // THE ANTI-SPAM RULE, as a pure function. migration-060 refused reminders an
-  // email fallback because "mailing someone to say nothing has happened is how
-  // an account gets marked as spam", and that reasoning survives here: the three
-  // tiers that name a balance, a shortfall or a live deal go out, and the two
-  // that are really adverts do not. The generic tier is the one that matters —
-  // it is by its own admission the line "with no number in it".
-  assert.equal(isEmailableReminder('afford'), true);
-  assert.equal(isEmailableReminder('close'), true);
-  assert.equal(isEmailableReminder('deal'), true);
-  assert.equal(isEmailableReminder('discover'), false, 'an advert for a spot they have never visited is emailable');
-  assert.equal(isEmailableReminder('generic'), false, 'the content-free tier is emailable');
+test('every reminder tier may be emailed', () => {
+  // 2026-10-26: the owner chose reach over the migration-064 caution, which
+  // refused discover and generic a mailbox. Every tier the cascade produces is
+  // now emailable, so an email-only student is never claimed and then told
+  // nothing. A kind the cascade does not produce is still refused, so a future
+  // tier has to be added here on purpose.
+  for (const kind of ['afford', 'close', 'deal', 'discover', 'generic']) {
+    assert.equal(isEmailableReminder(kind), true, `${kind} is not emailable`);
+  }
+  assert.equal(isEmailableReminder('something-new'), false, 'an unknown tier is emailable by default');
   assert.equal(isEmailableReminder(undefined), false);
-
-  // And the template itself is the gate, not just the predicate: a caller that
-  // forgets to check still cannot compose one.
-  assert.equal(pointsReminder({ kind: 'generic', vendorName: 'Taco Bar' }), null);
-  assert.equal(pointsReminder({ kind: 'discover', vendorName: 'Taco Bar' }), null);
+  assert.equal(pointsReminder({ kind: 'something-new', vendorName: 'Taco Bar' }), null);
 });
 
 test('a reminder refuses to assert a fact it was not given', () => {
@@ -300,8 +294,11 @@ test('a reminder refuses to assert a fact it was not given', () => {
   assert.equal(pointsReminder({ kind: 'afford', vendorName: 'Taco Bar', points: 120 }), null, 'afford with no reward composed anyway');
   assert.equal(pointsReminder({ kind: 'close', vendorName: 'Taco Bar', rewardTitle: 'a free taco' }), null, 'close with no shortfall composed anyway');
   assert.equal(pointsReminder({ kind: 'deal', vendorName: 'Taco Bar' }), null, 'deal with no title composed anyway');
-  // No vendor to name means no sentence worth sending, whatever the tier.
+  // No vendor to name means no sentence worth sending, for every tier that
+  // names one. Generic is the exception: it names no spot at all.
   assert.equal(pointsReminder({ kind: 'afford', points: 120, rewardTitle: 'a free taco' }), null);
+  assert.equal(pointsReminder({ kind: 'discover' }), null, 'discover with no spot composed anyway');
+  assert.equal(pointsReminder({ kind: 'discover', vendorName: '   ' }), null);
 });
 
 test('the emailable tiers compose a well-formed message that names the facts', () => {
@@ -335,7 +332,27 @@ test('the emailable tiers compose a well-formed message that names the facts', (
   // "Free food is waiting!", which is warm on a lock screen and the exact shape
   // a spam filter scores on in a subject line. Reaching the inbox is the entire
   // reason this template exists separately.
-  for (const m of [afford, close, dealMsg]) {
+  const discover = pointsReminder({
+    name: 'Sam', kind: 'discover', vendorName: 'Taco Bar',
+    appUrl: 'https://we-rewards.com/?spot=v1', unsubscribeUrl: 'https://we-rewards.com/u',
+  });
+  assertWellFormed(discover, 'reminder/discover');
+  assert.match(discover.subject, /Taco Bar/);
+  assert.match(discover.text, /not earned points at Taco Bar/);
+  assert.match(discover.html, /See the spot/);
+
+  // Generic says only what is true of everyone: no balance, no spot, and no
+  // free-food promise, because it fires when we know nothing about them.
+  const generic = pointsReminder({
+    name: 'Sam', kind: 'generic',
+    appUrl: 'https://we-rewards.com/', unsubscribeUrl: 'https://we-rewards.com/u',
+  });
+  assertWellFormed(generic, 'reminder/generic');
+  assert.equal(/\d/.test(generic.text.split('Open WeRewards:')[0]), false, 'the generic tier asserted a number');
+  assert.equal(/free/i.test(generic.subject + generic.text), false, 'the generic tier promised something free');
+  assert.equal(pointsReminder({ kind: 'generic' })?.subject, generic.subject, 'generic needs nothing but its kind');
+
+  for (const m of [afford, close, dealMsg, discover, generic]) {
     assert.equal(/^Free food is waiting/.test(m.subject), false, 'the push voice leaked into a subject line');
     assert.equal(m.subject.includes('!'), false, `an exclamation mark reached a subject line: ${m.subject}`);
   }

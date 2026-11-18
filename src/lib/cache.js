@@ -476,7 +476,11 @@ export function loadVendorCatalogue() {
       // is the read behind every student's home screen. Ship this file against
       // a database without migration-044 and nobody sees any spots at all —
       // not just the pooled ones. 044 goes first, always.
-      .select('id, name, slug, address, latitude, longitude, has_logo, accepts_community_points, punch_enabled, points_per_dollar, cuisine, price_level, created_at, pool_id, point_pools(label), rewards(id, title, cost_in_points, cost_in_visits, emoji, active)')
+      //
+      // location_label (migration-043, which 044 requires, so it is already in
+      // every database this runs against) is how the public spot pages title
+      // two locations of one business apart (spotTitle in spots-page.js).
+      .select('id, name, slug, location_label, address, latitude, longitude, has_logo, accepts_community_points, punch_enabled, points_per_dollar, cuisine, price_level, created_at, pool_id, point_pools(label), rewards(id, title, cost_in_points, cost_in_visits, emoji, active)')
       .eq('active', true)
       .order('created_at', { ascending: false });
     if (error) throw error;

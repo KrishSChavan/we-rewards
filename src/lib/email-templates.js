@@ -712,23 +712,26 @@ export function dealDigest({ name, items = [], appUrl = '/', unsubscribeUrl = ''
 /**
  * The kinds of reminder that may be sent by email, and the whole of that rule.
  *
- * migration-060 refused reminders an email fallback on the ground that one "is a
- * nudge, not news, and mailing someone to say nothing has happened is how an
- * account gets marked as spam". That reasoning is kept; migration-064 only moves
- * the decision to where the words are. composeReminder in src/lib/reminders.js
- * has five tiers and these are the three that name a fact that is true of this
- * student in particular: a balance they hold, a shortfall they can close, or a
- * deal that is live at a spot they use.
+ * ALL FIVE of composeReminder's tiers, since 2026-10-26. migration-064 emailed
+ * only the three that name a fact true of this student in particular (a balance,
+ * a shortfall, a live deal) and refused `discover` and `generic` as adverts,
+ * on the ground that an email that says nothing costs the sending domain its
+ * reputation. In practice that meant a student with no device and no points --
+ * which is most of them -- was claimed, refused ('tier_not_emailable') and
+ * deferred on every cadence, and never heard from at all. The owner chose reach
+ * over that caution: every student the claim can reach by email now gets the
+ * reminder their tier composes.
  *
- * The two that are missing are missing on purpose. `discover` ("you have not
- * been to X yet") is an advert for somewhere they have never been, and the
- * generic tier is by its own admission "the one line here with no number in it",
- * fired "precisely when we have nothing specific to offer". A push costs a
- * student one glance at a lock screen; an email that says nothing costs the
- * sending domain its reputation, and it is the same domain every password reset
- * goes out on. Not worth it for the tier least likely to bring anyone back.
+ * What still holds them back is everything else: the Email alerts switch, the
+ * unsubscribe link and suppression list, and the shared frequency budget the
+ * claim spends. Privacy Policy §7.4 already covers this ("we choose what to
+ * send, when, and by which of these two channels"), so no TERMS_VERSION bump.
+ *
+ * The risk that was traded, so it is not rediscovered as a surprise: the two
+ * new tiers are the least specific mail we send, on the same domain every
+ * password reset goes out on. Watch spam complaints in Resend after shipping.
  */
-const EMAILABLE_REMINDER_KINDS = Object.freeze(['afford', 'close', 'deal']);
+const EMAILABLE_REMINDER_KINDS = Object.freeze(['afford', 'close', 'deal', 'discover', 'generic']);
 
 /** Is this reminder tier one we are willing to put in a mailbox? */
 export const isEmailableReminder = (kind) => EMAILABLE_REMINDER_KINDS.includes(kind);
@@ -750,7 +753,7 @@ export const isEmailableReminder = (kind) => EMAILABLE_REMINDER_KINDS.includes(k
  *
  * @param {object} c
  * @param {string} [c.name]          student's name, for the greeting
- * @param {string} c.kind            'afford' | 'close' | 'deal'
+ * @param {string} c.kind            'afford' | 'close' | 'deal' | 'discover' | 'generic'
  * @param {string} [c.vendorName]
  * @param {string} [c.rewardTitle]
  * @param {number} [c.points]        balance at that vendor (afford)
@@ -776,30 +779,54 @@ export function pointsReminder({
   const reward = String(rewardTitle ?? '').trim();
   const deal = String(dealTitle ?? '').trim();
 
-  // Every tier needs a vendor to name, and each needs its own facts. A missing
-  // one means the cascade handed us something it should not have, and guessing
-  // would put a sentence in front of a student that is not true of them: the
-  // same reasoning reminders.js uses when it refuses to assert a balance it
-  // could not read.
-  if (!vendor) return null;
+  // Every tier but generic needs a vendor to name, and each needs its own facts.
+  // A missing one means the cascade handed us something it should not have, and
+  // guessing would put a sentence in front of a student that is not true of
+  // them: the same reasoning reminders.js uses when it refuses to assert a
+  // balance it could not read.
+  if (!vendor && kind !== 'generic') return null;
   let subject;
   let lead;
   let detail;
-  if (kind === 'afford') {
+  let heading;
+  let cta = 'See your points';
+  if (kind === 'generic') {
+    // The tier that knows nothing specific about this student, so it says only
+    // what is true of everyone: how the app works. No balance, no "your points
+    // are waiting" (they may have none), and no free-food promise, because a
+    // reward is whatever a vendor typed and plenty of them are discounts.
+    subject = 'How your WeRewards points work';
+    lead = 'Every visit to a spot on WeRewards earns you points there, and enough points get you one of that spot’s rewards.';
+    detail = 'Open the app to see where you stand and what is on today.';
+    heading = 'Your WeRewards';
+    cta = 'Open WeRewards';
+  } else if (kind === 'discover') {
+    // "Not earned at", not the push's "not been to": the cascade knows where
+    // they have scanned, not where they have walked in.
+    subject = `${vendor} is on WeRewards`;
+    lead = `You have not earned points at <strong>${esc(vendor)}</strong> yet. Every visit there earns you points toward its rewards.`;
+    detail = 'Show your code at the counter next time you are there.';
+    heading = `Try ${vendor}`;
+    cta = 'See the spot';
+  } else if (kind === 'afford') {
     if (!Number.isFinite(Number(points)) || !reward) return null;
     subject = `${vendor}: ${Number(points)} pts to spend`;
     lead = `You have <strong>${Number(points)} pts</strong> at ${esc(vendor)}, which is enough for ${esc(reward)}.`;
     detail = 'It is sitting there whenever you want it.';
+    heading = `Your points at ${vendor}`;
   } else if (kind === 'close') {
     if (!Number.isFinite(Number(shortfall)) || !reward) return null;
     subject = `${vendor}: ${Number(shortfall)} pts to go`;
     lead = `You are <strong>${Number(shortfall)} pts</strong> from ${esc(reward)} at ${esc(vendor)}.`;
     detail = 'One more visit should just about do it.';
+    heading = `Your points at ${vendor}`;
   } else {
     if (!deal) return null;
     subject = `${vendor}: ${deal}`;
     lead = `${esc(vendor)} has something on: <strong>${esc(deal)}</strong>.`;
     detail = 'Worth a look while it lasts.';
+    heading = deal;
+    cta = 'See the deal';
   }
 
   const greeting = name ? `Hi ${esc(String(name).split(' ')[0])},` : 'Hi,';
@@ -807,7 +834,7 @@ export function pointsReminder({
   const card = `
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 12px 0;">
     <tr><td style="border:1px solid ${EDGE};border-left:4px solid ${ACCENT};border-radius:8px;padding:16px;">
-      <div style="font-family:Helvetica,Arial,sans-serif;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:${MUTED};margin:0 0 6px 0;">${esc(vendor)}</div>
+      <div style="font-family:Helvetica,Arial,sans-serif;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:${MUTED};margin:0 0 6px 0;">${esc(vendor || 'WeRewards')}</div>
       <div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:${INK};">${lead}</div>
     </td></tr>
   </table>`;
@@ -816,7 +843,7 @@ export function pointsReminder({
     p(greeting),
     card,
     p(detail),
-    button(appUrl, kind === 'deal' ? 'See the deal' : 'See your points'),
+    button(appUrl, cta),
   ].join('\n');
 
   const text = [
@@ -841,7 +868,7 @@ export function pointsReminder({
     subject,
     html: layout({
       // Raw, not escaped: layout() escapes the title itself.
-      title: kind === 'deal' ? deal : `Your points at ${vendor}`,
+      title: heading,
       preheader: `${lead.replace(/<[^>]+>/g, '')} ${detail}`,
       body,
       footer,

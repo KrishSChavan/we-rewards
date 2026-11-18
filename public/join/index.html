@@ -272,6 +272,15 @@
 
   </main>
 
+  <!-- Who runs WeRewards and how to reach them, linked from every public page
+       (the About page is src/lib/content-pages.js, Contact is /support). Below
+       the form, never inside it, so the application stays the one thing on
+       the first screen. -->
+  <footer class="join-footer">
+    <a href="/about">About</a>
+    <a href="/support">Contact</a>
+  </footer>
+
   <!-- PostHog + our init layer, before join.js and in this order (see
        public/student/index.html). Nobody signs in here, so every recording of
        this page is anonymous — posthog-js masks input values by default, so the

@@ -19,10 +19,18 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { robotsTxt, sitemapXml, absoluteUrl, CANONICAL_ORIGIN, STATIC_SITEMAP_PATHS } from '../src/lib/seo.js';
+import {
+  robotsTxt, sitemapXml, absoluteUrl, CANONICAL_ORIGIN, STATIC_SITEMAP_PATHS, PAGE_DATES,
+  staticSitemapEntries, isoDay, latestDay, socialProfiles, stampSameAs, SAMEAS_SLOT, indexNowKey,
+} from '../src/lib/seo.js';
 import { layout, organizationJsonLd, webSiteJsonLd } from '../src/lib/page-shell.js';
-import { spotsIndexHtml, spotPageHtml, streetOnly, cuisinePhrase, rewardCost, isIndexable } from '../src/lib/spots-page.js';
-import { howItWorksHtml, faqHtml, _FAQ } from '../src/lib/content-pages.js';
+import {
+  spotsIndexHtml, spotPageHtml, streetOnly, cuisinePhrase, rewardCost, isIndexable,
+  spotTitle, spotDescription, spotDefinition, spotsIndexDescription, spotLastmod, aOrAn,
+  TITLE_RANGE, DESCRIPTION_RANGE,
+} from '../src/lib/spots-page.js';
+import { howItWorksHtml, faqHtml, aboutHtml, _FAQ } from '../src/lib/content-pages.js';
+import { supportHtml } from '../src/lib/support-page.js';
 import { app } from '../server.js';
 
 /**
@@ -80,6 +88,36 @@ async function fetchApp(pathname, init) {
 function jsonLdBlocks(html) {
   return [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
     .map((m) => JSON.parse(m[1]));
+}
+
+/** The spot's own Restaurant / LocalBusiness node, wherever it sits among the blocks. */
+function businessNode(html) {
+  return jsonLdBlocks(html).find((b) => b['@type'] === 'Restaurant' || b['@type'] === 'LocalBusiness');
+}
+
+/** Undo escapeHtml, so lengths are measured as a reader (and an auditor) sees them. */
+const unescapeHtml = (s) => s
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+  .replace(/&amp;/g, '&');
+const titleOf = (html) => unescapeHtml(html.match(/<title>([^<]*)<\/title>/)[1]);
+const descriptionOf = (html) => unescapeHtml(html.match(/<meta name="description" content="([^"]*)"/)[1]);
+const within = (text, [min, max]) => text.length >= min && text.length <= max;
+
+/** Run `fn` with env vars set (undefined deletes), then put them back. */
+async function withEnv(vars, fn) {
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 }
 
 /** A spot in the shape publicSpots() produces. */
@@ -161,6 +199,43 @@ describe('sitemap.xml', () => {
     assert.ok(!/<loc>[^<]*<c>/.test(xml), 'a raw < must never reach the document');
   });
 
+  test('a dated entry carries <lastmod>, and an undated or junk one carries none', () => {
+    // The rule is "a real date or no date": a made-up one (the deploy time)
+    // is what gets lastmod ignored for the whole sitemap.
+    const xml = sitemapXml(staticSitemapEntries());
+    for (const p of STATIC_SITEMAP_PATHS) {
+      const day = PAGE_DATES[p].modified;
+      assert.ok(xml.includes(`<loc>https://we-rewards.com${p}</loc><lastmod>${day}</lastmod>`), `${p} must carry ${day}`);
+    }
+    assert.ok(!sitemapXml(['/x']).includes('<lastmod>'), 'a bare path has no date to give');
+    assert.ok(!sitemapXml([{ path: '/x', lastmod: 'not a date' }]).includes('<lastmod>'));
+    assert.match(sitemapXml([{ path: '/x', lastmod: '2026-10-19T14:03:22.512+00:00' }]), /<lastmod>2026-10-19<\/lastmod>/);
+  });
+
+  test('every static page has a real, hand-kept date that is not in the future', () => {
+    const today = new Date().toISOString().slice(0, 10);
+    for (const p of STATIC_SITEMAP_PATHS) {
+      const d = PAGE_DATES[p];
+      assert.ok(d, `${p} is in the sitemap with no PAGE_DATES entry`);
+      assert.equal(isoDay(d.modified), d.modified, `${p} modified must be YYYY-MM-DD`);
+      assert.equal(isoDay(d.published), d.published, `${p} published must be YYYY-MM-DD`);
+      assert.ok(d.published <= d.modified, `${p} was modified before it was published`);
+      assert.ok(d.modified <= today, `${p} claims a modification in the future`);
+    }
+  });
+
+  test('the About and Support pages are in the sitemap', () => {
+    // A site with no visible owner and no way to write to it reads as
+    // anonymous, and a page not in the sitemap is a page an auditor never sees.
+    assert.ok(STATIC_SITEMAP_PATHS.includes('/about'));
+    assert.ok(STATIC_SITEMAP_PATHS.includes('/support'));
+  });
+
+  test('latestDay takes the newest real date and ignores the rest', () => {
+    assert.equal(latestDay('2026-08-01', null, '2026-10-01T05:00:00Z', 'junk', undefined), '2026-10-01');
+    assert.equal(latestDay(null, ''), null);
+  });
+
   test('every static path in the sitemap is a route this app actually serves', async () => {
     // A sitemap advertising a 404 is worse than one that omits the page: it is
     // the single clearest "this site is unmaintained" signal Search Console
@@ -185,6 +260,23 @@ describe('crawler routes', () => {
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /text\/plain/);
     assert.match(res.body, /^User-agent: \*$/m);
+  });
+
+  test('the IndexNow key file answers only at its exact path, and only while the key is set', async () => {
+    await withEnv({ INDEXNOW_KEY: undefined }, () => assert.equal(indexNowKey(), null));
+    await withEnv({ INDEXNOW_KEY: 'abc' }, () => assert.equal(indexNowKey(), null, 'shorter than 8 is not a key'));
+    await withEnv({ INDEXNOW_KEY: 'has a space/../x' }, () => assert.equal(indexNowKey(), null, 'only the spec alphabet'));
+    await withEnv({ INDEXNOW_KEY: 'test-key-12345' }, async () => {
+      const hit = await get('/test-key-12345.txt');
+      assert.equal(hit.status, 200);
+      assert.equal(hit.body, 'test-key-12345');
+      assert.match(hit.headers.get('content-type'), /text\/plain/);
+      const miss = await get('/other-key-12345.txt');
+      assert.notEqual(miss.body, 'test-key-12345', 'a different .txt must fall through');
+    });
+    await withEnv({ INDEXNOW_KEY: undefined }, async () => {
+      assert.notEqual((await get('/test-key-12345.txt')).status, 200, 'no key set, no key file');
+    });
   });
 
   test('/sitemap.xml answers 200 even when the vendor read fails', async () => {
@@ -290,6 +382,42 @@ describe('page shell', () => {
     assert.ok(Array.isArray(org.sameAs), 'sameAs must be an array even when no profiles are configured');
     assert.equal(webSiteJsonLd().publisher['@id'], org['@id'], 'the site must point at the org node');
   });
+
+  test('sameAs lists only the configured profiles that are real URLs', async () => {
+    await withEnv({ SOCIAL_PROFILES: ' https://www.instagram.com/x , not a url,, javascript:alert(1), https://www.linkedin.com/company/x ' }, () => {
+      assert.deepEqual(socialProfiles(), ['https://www.instagram.com/x', 'https://www.linkedin.com/company/x']);
+      assert.deepEqual(organizationJsonLd().sameAs, socialProfiles());
+    });
+    await withEnv({ SOCIAL_PROFILES: undefined }, () => {
+      assert.deepEqual(organizationJsonLd().sameAs, [], 'no profiles configured means an empty list, never a guess');
+    });
+  });
+
+  test('every indexable page leads with a WebPage node carrying its dates', () => {
+    const html = layout({
+      path: '/faq', title: 'T', heading: 'H', description: 'D', body: '',
+      dates: { published: '2026-09-02', modified: '2026-10-21T08:00:00Z' }, jsonLd: [organizationJsonLd()],
+    });
+    const [page] = jsonLdBlocks(html);
+    assert.equal(page['@type'], 'WebPage', 'WebPage, not Article: nothing here is an article');
+    assert.equal(page['@id'], 'https://we-rewards.com/faq#webpage');
+    assert.equal(page.headline, 'H');
+    assert.equal(page.datePublished, '2026-09-02');
+    assert.equal(page.dateModified, '2026-10-21');
+    assert.equal(page.author['@id'], organizationJsonLd()['@id'], 'the author is the company, not a made-up person');
+    // A noindex page gets no structured data at all (the tag landing promises
+    // /tap.js is its only <script>).
+    const closed = layout({ path: '/x', title: 'T', description: 'D', body: '', noindex: true, jsonLd: null });
+    assert.ok(!closed.includes('application/ld+json'));
+  });
+
+  test('the footer says who runs the site and how to write to them', () => {
+    const html = layout({ path: '/x', title: 'T', description: 'D', body: '', jsonLd: null });
+    const footer = html.slice(html.indexOf('<footer'));
+    assert.ok(footer.includes('<a href="/about">About</a>'));
+    assert.ok(footer.includes('<a href="/support">Contact</a>'));
+    assert.ok(footer.includes('href="mailto:contactwerewards@gmail.com"'));
+  });
 });
 
 /* ================= vendor-authored data in a crawler document ================= */
@@ -330,7 +458,7 @@ describe('untrusted vendor text', () => {
 
 describe('spot pages', () => {
   test('a spot page carries a LocalBusiness with a real postal address', () => {
-    const [business] = jsonLdBlocks(spotPageHtml(fixtureSpot()));
+    const business = businessNode(spotPageHtml(fixtureSpot()));
     assert.equal(business['@type'], 'Restaurant', 'a vendor with cuisine tags is a Restaurant');
     assert.equal(business.name, 'Irvings');
     assert.equal(business.address['@type'], 'PostalAddress');
@@ -352,7 +480,7 @@ describe('spot pages', () => {
     for (const html of [spotsIndexHtml([spot]), spotPageHtml(spot)]) {
       assert.ok(!html.includes('/api/vendor-logo/'), 'a vendor logo URL reached a public page');
     }
-    const [business] = jsonLdBlocks(spotPageHtml(spot));
+    const business = businessNode(spotPageHtml(spot));
     assert.ok(!('image' in business), 'the logo must not ride along as an ImageObject either');
   });
 
@@ -367,14 +495,14 @@ describe('spot pages', () => {
   });
 
   test('a vendor with no cuisine is a LocalBusiness and claims no cuisine', () => {
-    const [business] = jsonLdBlocks(spotPageHtml(fixtureSpot({ cuisine: [], priceLevel: null })));
+    const business = businessNode(spotPageHtml(fixtureSpot({ cuisine: [], priceLevel: null })));
     assert.equal(business['@type'], 'LocalBusiness');
     assert.ok(!('servesCuisine' in business));
     assert.ok(!('priceRange' in business));
   });
 
   test('a spot with no address claims no address rather than an empty one', () => {
-    const [business] = jsonLdBlocks(spotPageHtml(fixtureSpot({ address: '', latitude: null, longitude: null })));
+    const business = businessNode(spotPageHtml(fixtureSpot({ address: '', latitude: null, longitude: null })));
     assert.ok(!('address' in business), 'an empty PostalAddress is worse than none');
     assert.ok(!('geo' in business));
   });
@@ -423,6 +551,103 @@ describe('spot pages', () => {
     assert.equal(rewardCost({ cost_in_visits: 1 }), '1 visit');
     assert.equal(rewardCost({ cost_in_visits: 8, cost_in_points: 99 }), '8 visits', 'visits win when both are set');
   });
+
+  // The names and cuisines below are the live spots the 2026-10-17 audit
+  // flagged: three titles over 60 characters, six descriptions over 160, and
+  // one title shared by two locations.
+  const LONG = [
+    fixtureSpot({ name: 'Happy Valley Polish Water Ice', slug: 'hv', cuisine: ['burgers', 'desserts', 'ice-cream'], address: '127 West College Ave' }),
+    fixtureSpot({ name: 'Webster’s Bookstore Cafe', slug: 'wb', cuisine: ['coffee', 'sandwiches', 'vegan'], address: '133 E Beaver Ave' }),
+    fixtureSpot({ name: 'Yallah Underground Chicken', slug: 'yu', cuisine: ['sandwiches', 'burgers', 'chicken'], address: '217 E Calder Way' }),
+    fixtureSpot({ name: 'Fava Kitchen', slug: 'fk', cuisine: ['mediterranean', 'chicken', 'vegetarian'], address: '334 E Calder Way' }),
+    fixtureSpot({ name: 'Pasti Bella', slug: 'pb', cuisine: ['sandwiches', 'italian', 'deli'], address: '116 S Allen St' }),
+    fixtureSpot({ name: 'Fresh bite pizza', slug: 'fb', cuisine: ['pizza', 'desserts', 'wings'], address: '300 s pugh street' }),
+  ];
+
+  test('every title is 30 to 60 characters, and a name that fits keeps the long form', () => {
+    assert.equal(spotTitle(fixtureSpot()), 'Irvings rewards in State College | WeRewards', 'a passing title must not churn');
+    assert.equal(spotTitle(LONG[0]), 'Happy Valley Polish Water Ice rewards | WeRewards');
+    for (const s of [fixtureSpot(), fixtureSpot({ name: 'Ki' }), ...LONG]) {
+      const t = titleOf(spotPageHtml(s));
+      assert.ok(within(t, TITLE_RANGE), `"${t}" is ${t.length} characters`);
+      assert.ok(t.startsWith(s.name), 'the business name leads, whole');
+    }
+  });
+
+  test('a name too long for any title is kept whole, never cut', () => {
+    const name = 'The Extremely Long Named Original State College Sandwich Company';
+    const t = spotTitle(fixtureSpot({ name, slug: 'too-long' }));
+    assert.equal(t, name, 'nothing left to drop, so the bare name, uncut');
+  });
+
+  test('two locations of one business get their own titles and descriptions', () => {
+    const a = fixtureSpot({ name: 'Sher Halal Gyro and Grill', slug: 'sher', address: '137 Pugh street', cuisine: ['mediterranean'], sharesName: true });
+    const b = fixtureSpot({ name: 'Sher Halal Gyro and Grill', slug: 'sher-2', address: '200 w beaver Ave', cuisine: ['mediterranean'], sharesName: true });
+    assert.equal(spotTitle(a), 'Sher Halal Gyro and Grill, 137 Pugh street | WeRewards');
+    assert.notEqual(spotTitle(a), spotTitle(b));
+    assert.notEqual(spotDescription(a), spotDescription(b));
+    // The vendor's own label wins over the street when it set one.
+    assert.equal(spotTitle({ ...a, locationLabel: 'Downtown' }), 'Sher Halal Gyro and Grill, Downtown | WeRewards');
+    for (const s of [a, b]) {
+      assert.ok(within(spotTitle(s), TITLE_RANGE));
+      assert.ok(within(spotDescription(s), DESCRIPTION_RANGE));
+    }
+    // A unique name is never decorated with its street.
+    assert.ok(!spotTitle(fixtureSpot()).includes('110 E College'));
+  });
+
+  test('every description is 110 to 160 characters, and a passing one does not churn', () => {
+    assert.equal(
+      spotDescription(fixtureSpot({ name: 'Penn kebab', cuisine: ['mediterranean'] })),
+      'Earn points at Penn kebab, a mediterranean spot in State College, PA, and redeem them for free food with WeRewards. Free for Penn State students.',
+    );
+    for (const s of [fixtureSpot(), fixtureSpot({ name: 'Ki', cuisine: [] }), ...LONG]) {
+      const d = descriptionOf(spotPageHtml(s));
+      assert.ok(within(d, DESCRIPTION_RANGE), `"${d}" is ${d.length} characters`);
+    }
+  });
+
+  test('a vowel takes "an": an Italian spot, an ice cream spot', () => {
+    assert.equal(aOrAn('italian spot'), 'an');
+    assert.equal(aOrAn('ice cream spot'), 'an');
+    assert.equal(aOrAn('pizza spot'), 'a');
+    assert.ok(spotDescription(fixtureSpot({ name: 'Ki', cuisine: ['indian'] })).includes('Ki, an indian spot'));
+  });
+
+  test('the page opens by saying what the spot is', () => {
+    // "X is a Y" is the sentence search engines and AI answers quote whole.
+    const html = spotPageHtml(fixtureSpot());
+    assert.ok(html.includes('<p class="lede">Irvings is a sandwiches and coffee spot at 110 E College Ave in State College, PA. '));
+    assert.equal(
+      spotDefinition(fixtureSpot({ name: 'Pasti Bella', cuisine: ['italian', 'deli'], address: '' })),
+      'Pasti Bella is an Italian and deli spot in State College, PA. Earn WeRewards points every time you buy here, then trade them for free food. Free for Penn State students.',
+      'place-named cuisines keep their capital, and no address means no "at"',
+    );
+  });
+
+  test('a spot page is dated by its record, never earlier than its template', () => {
+    const floor = PAGE_DATES['/spots'].modified;
+    const spot = fixtureSpot({ createdAt: '2026-08-01T00:00:00Z' });
+    assert.equal(spotLastmod(spot, new Map()), floor, 'an old record still changed when the page was rewritten');
+    assert.equal(spotLastmod(spot, new Map([[spot.id, '2099-01-01']])), '2099-01-01', 'a newer record date wins');
+    const page = jsonLdBlocks(spotPageHtml(spot, null, { lastmod: '2026-10-25' }))[0];
+    assert.equal(page['@type'], 'WebPage');
+    assert.equal(page.datePublished, '2026-08-01');
+    assert.equal(page.dateModified, '2026-10-25');
+  });
+
+  test('the /spots description fits, naming as many spots as it can, whole', () => {
+    const live = ['Fava Kitchen', 'Fresh bite pizza', 'Happy Valley Polish Water Ice', 'Pasti Bella', 'Penn kebab',
+      'Penn Steaks', 'Rebelz', 'Sharkies', 'Sher Halal Gyro and Grill', 'Sher Halal Gyro and Grill', 'Tasty K',
+      'Webster’s Bookstore Cafe', 'Yallah Taco', 'Yallah Taco 2', 'Yallah Underground Chicken']
+      .map((name, i) => fixtureSpot({ name, slug: `s${i}` }));
+    for (const spots of [live, live.slice(0, 1), [], live.slice(2, 3)]) {
+      const d = spotsIndexDescription(spots);
+      assert.ok(within(d, DESCRIPTION_RANGE), `${spots.length} spots: "${d}" is ${d.length} characters`);
+    }
+    assert.match(spotsIndexDescription(live), /15 spots in State College, including Fava Kitchen/);
+    assert.equal(descriptionOf(spotsIndexHtml(live)), spotsIndexDescription(live));
+  });
 });
 
 /* ================= the evergreen pages ================= */
@@ -459,6 +684,39 @@ describe('content pages', () => {
     assert.ok(html.includes('We Rewards'), 'the two-word spelling must appear in readable copy');
     assert.ok(/Penn State/.test(html) && /State College/.test(html));
   });
+
+  test('every evergreen page has a 30-60 title, a 110-160 description and its dates', () => {
+    for (const [path, html] of [
+      ['/how-it-works', howItWorksHtml()], ['/faq', faqHtml()], ['/about', aboutHtml()], ['/support', supportHtml()],
+    ]) {
+      assert.ok(within(titleOf(html), TITLE_RANGE), `${path} title "${titleOf(html)}" is ${titleOf(html).length}`);
+      assert.ok(within(descriptionOf(html), DESCRIPTION_RANGE), `${path} description is ${descriptionOf(html).length}`);
+      const page = jsonLdBlocks(html).find((b) => b['@type'] === 'WebPage');
+      assert.ok(page, `${path} has no WebPage node`);
+      assert.equal(page.dateModified, PAGE_DATES[path].modified, `${path} dateModified must match the sitemap`);
+    }
+  });
+
+  test('the About page says who runs it, since when, where, and how to write to them', () => {
+    const html = aboutHtml();
+    const lede = html.match(/<p class="lede">([^<]*)<\/p>/)[1];
+    assert.ok(lede.startsWith('WeRewards (often typed as We Rewards) is a free rewards program'), 'open with the definition');
+    assert.ok(lede.includes('State College') && lede.includes('since July 2026'));
+    assert.ok(html.includes('not affiliated with'), 'the Terms say it is independent of Penn State; so does this page');
+    assert.ok(html.includes('href="mailto:contactwerewards@gmail.com"') && html.includes('href="/support"'));
+    // The Terms name the operator as an individual, so no legal-entity claim.
+    assert.ok(!/\bLLC\b/.test(html));
+    assert.ok(!html.includes('—'), 'COPY RULE: no em dashes in visitor copy');
+  });
+
+  test('the Support page opens by saying what it is, with no hyphen in what a visitor reads', () => {
+    const html = supportHtml();
+    assert.match(html, /<p class="sup-lede">WeRewards Support is how you reach the people who run WeRewards\./);
+    // support-page.js's stricter COPY RULE: no hyphens at all in visible text.
+    const visible = html.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<script[\s\S]*?<\/script>/g, '')
+      .replace(/<[^>]+>/g, ' ');
+    assert.ok(!/[-–—]/.test(visible), 'a hyphen or dash reached the visible support copy');
+  });
 });
 
 /* ================= the hand-authored shells ================= */
@@ -476,8 +734,38 @@ describe('the static app shells', () => {
     // here opts into a large image preview and an uncapped snippet.
     assert.ok(!/noindex/.test(html), 'the landing page must never be noindex');
     assert.match(html, /name="robots" content="index, follow, max-image-preview:large, max-snippet:-1"/);
-    const org = jsonLdBlocks(html)[0]['@graph'].find((n) => n['@type'] === 'Organization');
+    // One top-level block per node: simpler parsers do not read a @graph.
+    const blocks = jsonLdBlocks(html);
+    assert.ok(blocks.every((b) => !b['@graph']));
+    const org = blocks.find((n) => n['@type'] === 'Organization');
     assert.ok(org.alternateName.includes('We Rewards'));
+    assert.deepEqual(org.sameAs, [], 'the sameAs slot ships empty and is filled at serve time');
+    assert.equal(html.split(SAMEAS_SLOT).length, 2, 'exactly one sameAs slot, spelled exactly');
+    const page = blocks.find((n) => n['@type'] === 'WebPage');
+    assert.equal(page.datePublished, PAGE_DATES['/'].published, 'must match PAGE_DATES, which feeds the sitemap');
+    assert.equal(page.dateModified, PAGE_DATES['/'].modified, 'must match PAGE_DATES, which feeds the sitemap');
+  });
+
+  test('the landing page opens by saying what WeRewards is, and links About and Contact', async () => {
+    const html = await read('student/index.html');
+    const sub = html.match(/<p class="hero-sub">\s*([\s\S]*?)\s*<\/p>/)[1].replace(/\s+/g, ' ');
+    assert.ok(sub.startsWith('WeRewards is a free student rewards program'), `hero opens with: ${sub.slice(0, 60)}`);
+    const footer = html.slice(html.indexOf('<footer class="footer">'));
+    assert.ok(footer.includes('<a href="/about">About</a>') && footer.includes('<a href="/support">Contact</a>'));
+  });
+
+  test('stampSameAs fills the landing slot with configured profiles, escaped', () => {
+    const shell = `<script type="application/ld+json">{"@type": "Organization", ${SAMEAS_SLOT}}</script>`;
+    assert.equal(stampSameAs(shell, []), shell, 'nothing configured: the slot stays a valid empty list');
+    const out = stampSameAs(shell, ['https://www.instagram.com/x', 'https://e.com/</script>']);
+    assert.ok(!out.includes('</script>"'), 'a profile URL must not be able to close the block');
+    const json = JSON.parse(out.match(/>([^<]*)<\/script>$/)[1]);
+    assert.deepEqual(json.sameAs, ['https://www.instagram.com/x', 'https://e.com/</script>']);
+  });
+
+  test('the vendor pitch page links About and Contact', async () => {
+    const html = await read('join/index.html');
+    assert.ok(html.includes('<a href="/about">About</a>') && html.includes('<a href="/support">Contact</a>'));
   });
 
   test('the staff apps are all marked noindex in the markup too', async () => {

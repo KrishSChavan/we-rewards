@@ -234,6 +234,14 @@ textarea { resize: vertical; min-height: 4.5rem; }
 
 .fine-print { color: var(--muted); font-size: 0.8rem; line-height: 1.4; }
 
+/* About / Contact under the form. .page already fills the viewport, so this
+   sits just below the fold, where a footer belongs. */
+.join-footer {
+  display: flex; justify-content: center; gap: 1.5rem;
+  padding: 0 1rem 2rem; font-size: 0.85rem; font-weight: 700;
+}
+.join-footer a { color: var(--muted); }
+
 .done-card { text-align: left; }
 
 @media (max-width: 480px) {

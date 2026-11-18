@@ -39,10 +39,11 @@
  * COPY RULE: no em dashes in anything a visitor reads. Comments are exempt.
  */
 
-import { loadVendorCatalogue } from './cache.js';
+import { loadVendorCatalogue, createCache } from './cache.js';
 import { CUISINES } from './cuisines.js';
 import { isUuid } from './ids.js';
-import { CANONICAL_ORIGIN, absoluteUrl } from './seo.js';
+import { supabaseAdmin } from './supabase.js';
+import { CANONICAL_ORIGIN, absoluteUrl, PAGE_DATES, latestDay } from './seo.js';
 import {
   layout, escapeHtml, organizationJsonLd, breadcrumbJsonLd, LOCALITY, REGION, COUNTRY,
 } from './page-shell.js';
@@ -51,6 +52,44 @@ import {
 const CUISINE_LABEL = new Map(CUISINES.map((c) => [c.value, c.label]));
 export function cuisineLabel(value) {
   return CUISINE_LABEL.get(value) || String(value ?? '').replace(/-/g, ' ');
+}
+
+/**
+ * Cuisines whose label keeps its capital inside a sentence: the ones named
+ * after a place, and BBQ. Everything else reads lower case ("a coffee spot").
+ */
+const PROPER_CUISINES = new Set([
+  'chinese', 'japanese', 'korean', 'thai', 'indian', 'mexican', 'mediterranean', 'italian', 'bbq',
+]);
+
+/** "a" or "an" for the word that follows. By first letter, which is right for every cuisine label. */
+export function aOrAn(word) {
+  return /^[aeiou]/i.test(String(word ?? '').trim()) ? 'an' : 'a';
+}
+
+/**
+ * The length windows the audit holds every page to, as rendered characters.
+ * Under 30 a title says nothing and over 60 it is cut off in results; under 110
+ * a description leaves room for the engine to substitute its own, and over 160
+ * it is truncated mid-sentence.
+ */
+export const TITLE_RANGE = [30, 60];
+export const DESCRIPTION_RANGE = [110, 160];
+
+/**
+ * The first candidate whose length is inside [min, max].
+ *
+ * Candidates go from most to least informative, so this keeps as much as fits.
+ * When none fits it NEVER cuts text: it takes the longest candidate under the
+ * cap, and if every one is over (a business name that is itself too long) the
+ * shortest one, whole. A title truncated mid-name misnames a real business.
+ */
+export function firstThatFits(candidates, [min, max]) {
+  const fit = candidates.find((c) => c.length >= min && c.length <= max);
+  if (fit) return fit;
+  const under = candidates.filter((c) => c.length <= max).sort((a, b) => b.length - a.length);
+  if (under.length) return under[0];
+  return [...candidates].sort((a, b) => a.length - b.length)[0];
 }
 
 /**
@@ -81,8 +120,10 @@ export function streetOnly(address) {
  * result, and "a sandwiches, coffee in State College" is the kind of sentence
  * that reads as machine-generated to a person deciding which result to click.
  */
-export function cuisinePhrase(cuisines) {
-  const labels = cuisines.map((c) => cuisineLabel(c).toLowerCase());
+export function cuisinePhrase(cuisines, { properNouns = false } = {}) {
+  const labels = cuisines.map((c) => (
+    properNouns && PROPER_CUISINES.has(c) ? cuisineLabel(c) : cuisineLabel(c).toLowerCase()
+  ));
   if (!labels.length) return 'local spot';
   if (labels.length === 1) return `${labels[0]} spot`;
   return `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]} spot`;
@@ -111,12 +152,15 @@ export function rewardCost(reward) {
  */
 export async function publicSpots() {
   const vendors = await loadVendorCatalogue();
-  return vendors
+  const spots = vendors
     .filter((v) => v && v.slug && v.name)
     .map((v) => ({
       id: v.id,
       name: v.name,
       slug: v.slug,
+      createdAt: v.created_at ?? null,
+      // migration-043: which branch of a multi-location business this row is.
+      locationLabel: (v.location_label ?? '').trim() || null,
       address: streetOnly(v.address),
       latitude: v.latitude,
       longitude: v.longitude,
@@ -129,6 +173,94 @@ export async function publicSpots() {
         .sort((a, b) => (a.cost_in_points ?? 0) - (b.cost_in_points ?? 0)),
     }))
     .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+
+  // Locations of one business share its name (migration-043), and two pages
+  // under one title compete for the same search. Flag them here, where the
+  // whole list is in hand, so the page can title itself by its location.
+  const nameCount = new Map();
+  for (const s of spots) {
+    const key = s.name.trim().toLowerCase();
+    nameCount.set(key, (nameCount.get(key) ?? 0) + 1);
+  }
+  for (const s of spots) s.sharesName = nameCount.get(s.name.trim().toLowerCase()) > 1;
+  return spots;
+}
+
+/**
+ * What tells this location apart from another spot with the same name: its
+ * own label ("Downtown") if the vendor set one, else its street. Empty for a
+ * spot whose name is unique, or for a location with neither (nothing to say).
+ */
+export function locationAngle(spot) {
+  if (!spot.sharesName) return '';
+  return spot.locationLabel || spot.address || '';
+}
+
+/**
+ * When this spot's page last changed, per record: the vendor row's
+ * page_updated_at (migration-070, kept by triggers on vendors, rewards and
+ * vendor_reviews), or before 070 is applied, the newest of the vendor's and its
+ * rewards' created_at and its reviews' updated_at. Either way it is a date the
+ * DATABASE recorded, never the deploy time.
+ *
+ * Keyed by vendor id. Cached ten minutes: a crawler needs a date that moves
+ * within the hour, not within the second, and this keeps a sitemap fetch from
+ * costing more than one cheap read per cache turn.
+ */
+const spotDatesCache = createCache({ name: 'spot-dates', ttlMs: 10 * 60_000, staleMs: 60 * 60_000 });
+
+// A missing column or relation: migration-070 (or 066) is not applied here yet.
+const MISSING_SCHEMA = new Set(['42P01', 'PGRST205', '42703', 'PGRST204']);
+
+export function loadSpotDates() {
+  return spotDatesCache.get('all', async () => {
+    const dates = new Map();
+    const { data, error } = await supabaseAdmin
+      .from('vendors')
+      .select('id, created_at, page_updated_at')
+      .eq('active', true);
+    if (!error) {
+      for (const v of data ?? []) dates.set(v.id, latestDay(v.created_at, v.page_updated_at));
+      return dates;
+    }
+    if (!MISSING_SCHEMA.has(String(error.code ?? ''))) throw error;
+
+    // Before migration-070: rebuild the same date from the columns that exist.
+    // It misses edits to an existing row (a reward repriced in place leaves no
+    // trace), which is exactly what 070 adds, so this is a floor, not a guess.
+    const [vendors, rewards, reviews] = await Promise.all([
+      supabaseAdmin.from('vendors').select('id, created_at').eq('active', true),
+      supabaseAdmin.from('rewards').select('vendor_id, created_at'),
+      supabaseAdmin.from('vendor_reviews').select('vendor_id, updated_at'),
+    ]);
+    if (vendors.error) throw vendors.error;
+    if (rewards.error) throw rewards.error;
+    for (const v of vendors.data ?? []) dates.set(v.id, latestDay(v.created_at));
+    const bump = (id, when) => { if (dates.has(id)) dates.set(id, latestDay(dates.get(id), when)); };
+    for (const r of rewards.data ?? []) bump(r.vendor_id, r.created_at);
+    // Reviews are optional: a database without migration-066 has none to date.
+    for (const r of (reviews.error ? [] : reviews.data ?? [])) bump(r.vendor_id, r.updated_at);
+    return dates;
+  });
+}
+
+/** loadSpotDates(), or an empty map if it fails. A missing date must never cost a page. */
+export async function spotDatesOrEmpty() {
+  try {
+    return await loadSpotDates();
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * The day this spot's page last changed: its record's date, but never earlier
+ * than the day the spot page TEMPLATE last changed, because a rewritten page is
+ * a modified page whatever the database says. Bump PAGE_DATES['/spots'] in
+ * seo.js when the copy below changes.
+ */
+export function spotLastmod(spot, dates) {
+  return latestDay(spot.createdAt, dates?.get(spot.id), PAGE_DATES['/spots'].modified);
 }
 
 /** One spot by slug, or null. Off the same cached catalogue as the index. */
@@ -232,13 +364,31 @@ function spotCard(spot) {
       </li>`;
 }
 
-/** GET /spots */
-export function spotsIndexHtml(spots) {
+/**
+ * The /spots description: the sentence, the count, and as many spot names as
+ * still fit under 160 characters. Names are whole or absent, never cut.
+ */
+export function spotsIndexDescription(spots) {
   const count = spots.length;
-  const names = spots.slice(0, 6).map((s) => s.name).join(', ');
-  const description = count
-    ? `Every local spot around Penn State where you can earn WeRewards points and redeem them for free food. ${count} ${count === 1 ? 'spot' : 'spots'} in State College${names ? `, including ${names}` : ''}.`
-    : 'Local spots around Penn State where you can earn WeRewards points and redeem them for free food.';
+  if (!count) {
+    return 'The local spots around Penn State where you can earn WeRewards points and redeem them for free food. Free for Penn State students.';
+  }
+  const base = `Every spot around Penn State where you earn WeRewards points and redeem them for free food. ${count} ${count === 1 ? 'spot' : 'spots'} in State College`;
+  const list = (names) => (names.length > 1
+    ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+    : names[0]);
+  const candidates = [];
+  for (let n = Math.min(spots.length, 6); n >= 1; n -= 1) {
+    candidates.push(`${base}, including ${list(spots.slice(0, n).map((s) => s.name))}.`);
+  }
+  candidates.push(`${base}.`);
+  return firstThatFits(candidates, DESCRIPTION_RANGE);
+}
+
+/** GET /spots. `lastmod` is the newest spot's date (see spotLastmod), for dateModified. */
+export function spotsIndexHtml(spots, { lastmod = null } = {}) {
+  const count = spots.length;
+  const description = spotsIndexDescription(spots);
 
   const body = count
     ? `    <h1>Spots that reward you in State College</h1>
@@ -256,7 +406,9 @@ ${spots.map(spotCard).join('\n')}
     title: count
       ? `${count} local spots on WeRewards near Penn State`
       : 'Local spots on WeRewards near Penn State',
-    description: description.slice(0, 300),
+    heading: 'Spots that reward you in State College',
+    description,
+    dates: { published: PAGE_DATES['/spots'].published, modified: latestDay(PAGE_DATES['/spots'].modified, lastmod) },
     body,
     jsonLd: [
       organizationJsonLd(),
@@ -334,10 +486,67 @@ function reviewsSection(spot, info) {
 ${items ? `    <ul class="reviews">\n${items}\n    </ul>` : ''}`;
 }
 
-export function spotPageHtml(spot, reviewInfo = null) {
+/**
+ * The spot's <title>, 30 to 60 characters as rendered.
+ *
+ * The long form is "<name> rewards in State College | WeRewards", and every
+ * spot whose name leaves room keeps exactly that. A longer name drops the town,
+ * then the word "rewards", then the brand suffix, in that order, so the
+ * business name always leads and is never cut.
+ *
+ * A spot that shares its name with another location (migration-043) is titled
+ * by its location instead: "Sher Halal Gyro and Grill, 137 Pugh St |
+ * WeRewards". Two pages under one title split one search between them, and the
+ * street is the honest difference between them.
+ *
+ * A name too long to fit even bare is returned whole and logged once, so it is
+ * fixed at the source rather than silently cut here.
+ */
+const longTitleWarned = new Set();
+export function spotTitle(spot) {
+  const name = spot.name;
+  const angle = locationAngle(spot);
+  const candidates = angle
+    ? [`${name}, ${angle} | WeRewards`, `${name}, ${angle}`]
+    : [`${name} rewards in State College | WeRewards`, `${name} rewards | WeRewards`, `${name} | WeRewards`, name];
+  const title = firstThatFits(candidates, TITLE_RANGE);
+  if (title.length > TITLE_RANGE[1] && !longTitleWarned.has(spot.slug)) {
+    longTitleWarned.add(spot.slug);
+    console.warn(`[seo] /spots/${spot.slug} title is ${title.length} characters even with nothing left to drop: "${title}"`);
+  }
+  return title;
+}
+
+/**
+ * The spot's meta description, 110 to 160 characters: what the page gives a
+ * student (points here, free food, free to join), longest version that fits.
+ */
+export function spotDescription(spot) {
+  const kind = cuisinePhrase(spot.cuisine);
+  const angle = locationAngle(spot);
+  const at = angle ? `${spot.name} (${angle})` : spot.name;
+  return firstThatFits([
+    `Earn points at ${at}, ${aOrAn(kind)} ${kind} in State College, PA, and redeem them for free food with WeRewards. Free for Penn State students.`,
+    `Earn points at ${at} in State College, PA, and redeem them for free food with WeRewards. Free for Penn State students.`,
+    `Earn points at ${at} in State College and redeem them for free food with WeRewards.`,
+  ], DESCRIPTION_RANGE);
+}
+
+/**
+ * The opening sentence: what this place IS, in the "X is a Y" shape a search
+ * engine or a model can lift whole. Name, kind and street, then what a student
+ * gets here.
+ */
+export function spotDefinition(spot) {
+  const kind = cuisinePhrase(spot.cuisine, { properNouns: true });
+  const street = spot.address ? ` at ${spot.address}` : '';
+  return `${spot.name} is ${aOrAn(kind)} ${kind}${street} in State College, PA. Earn WeRewards points every time you buy here, then trade them for free food. Free for Penn State students.`;
+}
+
+/** GET /spots/:slug. `lastmod` is spotLastmod(spot, ...), for dateModified. */
+export function spotPageHtml(spot, reviewInfo = null, { lastmod = null } = {}) {
   const where = spot.address ? `${spot.address}, ${LOCALITY}, ${REGION}` : `${LOCALITY}, ${REGION}`;
   const cuisines = spot.cuisine.map(cuisineLabel);
-  const kind = cuisinePhrase(spot.cuisine);
 
   const rewards = spot.rewards.length
     ? `    <h2>What your points get you here</h2>
@@ -353,7 +562,7 @@ ${spot.rewards
 
   const body = `    <p class="crumbs"><a href="/">Home</a> / <a href="/spots">Spots</a></p>
     <h1>${escapeHtml(spot.name)}</h1>
-    <p class="lede">Earn points every time you buy at ${escapeHtml(spot.name)} in State College, then trade them for free food. Free for Penn State students.</p>
+    <p class="lede">${escapeHtml(spotDefinition(spot))}</p>
     <p><strong>Address:</strong> ${escapeHtml(where)}</p>
     ${cuisines.length ? `<ul class="tags">${cuisines.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul>` : ''}
 ${rewards}
@@ -366,9 +575,10 @@ ${reviewsSection(spot, reviewInfo)}
   return layout({
     path: `/spots/${spot.slug}`,
     noindex: !isIndexable(spot),
-    title: `${spot.name} rewards in State College | WeRewards`,
-    description:
-      `Earn points at ${spot.name}, a ${kind} in State College, PA, and redeem them for free food with WeRewards. Free for Penn State students.`.slice(0, 300),
+    title: spotTitle(spot),
+    heading: spot.name,
+    description: spotDescription(spot),
+    dates: { published: spot.createdAt, modified: lastmod ?? spotLastmod(spot, null) },
     body,
     jsonLd: [
       spotJsonLd(spot),

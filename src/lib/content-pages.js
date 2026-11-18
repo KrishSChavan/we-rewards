@@ -1,5 +1,9 @@
 /**
- * The two evergreen public pages: `/how-it-works` and `/faq`.
+ * The evergreen public pages: `/how-it-works`, `/faq` and `/about`.
+ *
+ * DATES. Each page's datePublished / dateModified and its sitemap <lastmod>
+ * come from PAGE_DATES in seo.js. Change what a visitor reads here, bump that
+ * page's `modified` there in the same commit.
  *
  * WHY THEY ARE SEPARATE PAGES rather than more sections on the landing page.
  * The landing page has one job, which is to get a student to press "Continue
@@ -28,6 +32,7 @@
 import {
   layout, escapeHtml, organizationJsonLd, webSiteJsonLd, breadcrumbJsonLd, faqJsonLd,
 } from './page-shell.js';
+import { PAGE_DATES } from './seo.js';
 
 /* ============================================================
  * /how-it-works
@@ -78,8 +83,10 @@ ${STEPS.map((s) => `      <li><strong>${escapeHtml(s.title)}</strong>${escapeHtm
   return layout({
     path: '/how-it-works',
     title: 'How WeRewards works | Earn points at Penn State spots',
+    heading: 'How WeRewards works',
     description:
-      'How to earn and redeem WeRewards points at local spots around Penn State. Sign in with Google, show your QR code when you pay, and trade points for free food. Free for students.',
+      'How to earn and redeem WeRewards points at local spots around Penn State: sign in once, show your QR code when you pay, and trade points for free food.',
+    dates: PAGE_DATES['/how-it-works'],
     body,
     jsonLd: [
       organizationJsonLd(),
@@ -165,14 +172,73 @@ ${FAQ.map((f) => `    <h2>${escapeHtml(f.q)}</h2>\n    <p>${escapeHtml(f.a)}</p>
   return layout({
     path: '/faq',
     title: 'WeRewards FAQ | Free student rewards at Penn State',
+    heading: 'WeRewards questions and answers',
     description:
-      'Answers about WeRewards, the free rewards program for Penn State students in State College. What it is, what it costs, how points work, and how local businesses join.',
+      'Answers about WeRewards, the free rewards program for Penn State students in State College: what it costs, how points work, and how local businesses join.',
+    dates: PAGE_DATES['/faq'],
     body,
     jsonLd: [
       organizationJsonLd(),
       webSiteJsonLd(),
       breadcrumbJsonLd([{ name: 'Home', path: '/' }, { name: 'FAQ', path: '/faq' }]),
       faqJsonLd(FAQ),
+    ],
+  });
+}
+
+/* ============================================================
+ * /about
+ *
+ * Who runs this, since when, from where, and how to write to them. A site
+ * with none of that is an anonymous site, and anonymity counts against it in
+ * every trust assessment, human or automated.
+ *
+ * EVERY CLAIM HERE IS SOURCED, and must stay that way:
+ *   • "independent", "not affiliated with Penn State": the student Terms of
+ *     Service (legal/student-terms-of-service.html, first section).
+ *   • "since July 2026": the first commit (2026-07-09) and the legal documents'
+ *     Effective Date (July 29, 2026).
+ *   • "built and run in State College": the footer line every page carries.
+ *   • "a person reviews every application": the /join success screen and the
+ *     FAQ answer about partnering.
+ *   • "usually within one business day": the promise /support already makes.
+ * The page names the company, not a person, and does not say "LLC": the Terms
+ * describe the operator as an individual, so a legal-entity claim here would
+ * contradict them.
+ * ============================================================ */
+
+const CONTACT_EMAIL = 'contactwerewards@gmail.com';
+
+export function aboutHtml() {
+  const body = `    <p class="crumbs"><a href="/">Home</a> / About</p>
+    <h1>About WeRewards</h1>
+    <p class="lede">WeRewards (often typed as We Rewards) is a free rewards program for students at local restaurants, cafes and food spots around Penn State. It is built and run in State College, Pennsylvania, and has been since July 2026.</p>
+
+    <h2>Who runs it</h2>
+    <p>WeRewards is an independent program run from State College. It is not affiliated with, endorsed by, or connected to Penn State. Every partner is a local business that applied to reward its regulars, and a person reviews every application before a spot goes live.</p>
+
+    <h2>What it costs</h2>
+    <p>Nothing, for students. There is no subscription and no card to buy. Each partner spot funds its own rewards, because a regular who comes back is worth more to them than a one time customer.</p>
+
+    <h2>Where it works</h2>
+    <p>At partner spots in State College. Every spot, its address and what its points buy is listed on the <a href="/spots">spots page</a>, and the <a href="/how-it-works">how it works</a> page walks through earning and redeeming.</p>
+
+    <h2 id="contact">Contact</h2>
+    <p>Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> and a person will answer, usually within one business day. Help with points, rewards or your account is on the <a href="/support">support page</a>. Run a spot near campus? Apply on the <a href="/join">partner page</a>.</p>
+    <a class="cta" href="/">Start earning points</a>`;
+
+  return layout({
+    path: '/about',
+    title: 'About WeRewards: who runs it and how to reach us',
+    heading: 'About WeRewards',
+    description:
+      'Who runs WeRewards, the free rewards program for Penn State students at local food spots: where it is based, since when, and how to reach a person by email.',
+    dates: PAGE_DATES['/about'],
+    body,
+    jsonLd: [
+      organizationJsonLd(),
+      webSiteJsonLd(),
+      breadcrumbJsonLd([{ name: 'Home', path: '/' }, { name: 'About', path: '/about' }]),
     ],
   });
 }

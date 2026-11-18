@@ -1107,42 +1107,60 @@ test('a student no device can reach is mailed instead, and counted as delivered'
   assert.ok(!out.names.includes('defer_reminder_push'), 'a delivered reminder was deferred');
 });
 
-test('a tier with nothing specific in it is DEFERRED, never refunded, when email is the only channel', () => {
-  // THE TRAP, and the reason defer_reminder_push exists at all. Every read here
-  // answers empty, so the cascade lands on its generic tier -- "your points are
-  // waiting", the one line with no number in it -- which pointsReminder refuses
-  // to put in a mailbox.
-  //
-  // A refund would be the obvious thing to do and would be a bug with teeth:
-  // refund_reminder_push nulls last_reminder_at, the claim orders candidates
-  // `nulls first`, so this student returns to the HEAD of the queue, composes
-  // the same generic tier thirty seconds later, and is claimed, refused and
-  // refunded again -- forever, burning one of p_max_users slots every tick and
-  // starving everyone behind them. A defer gives the budget back and leaves the
-  // 72-hour gate standing.
+test('a tier with nothing specific in it is still MAILED when email is the only channel', () => {
+  // 2026-10-26. Every read here answers empty, so the cascade lands on its
+  // generic tier. Until this date pointsReminder refused that tier a mailbox and
+  // the worker deferred the student ('tier_not_emailable'), so a student with no
+  // device and no points -- most of them -- was never reached at all. The owner
+  // chose to email every tier, so this student is now mailed and counted as
+  // delivered, and neither the defer nor the refund runs.
   const out = runConfigured(TICK_AND_MAIL, {
     ...ONE_EMAIL_ONLY,
     env: MAIL_ON,
     profileRows: MAIL_PROFILE,
   });
 
-  assert.equal(out.emails.length, 0, 'the generic tier was mailed to a student anyway');
-  assert.equal(out.result.deferred, 1, 'the claim was not deferred');
-  assert.equal(out.result.refunded, 0, 'the claim was refunded, which re-queues the student forever');
-  assert.equal(out.result.delivered, 0);
-
-  const defers = out.names.filter((n) => n === 'defer_reminder_push');
-  const refunds = out.names.filter((n) => n === 'refund_reminder_push');
-  assert.equal(defers.length, 1, `expected exactly one defer, saw ${JSON.stringify(out.names)}`);
-  assert.equal(refunds.length, 0, 'the student was refunded as well as deferred');
+  assert.equal(out.emails.length, 1, `expected the generic tier to be mailed, saw ${out.emails.length}`);
+  assert.equal(out.emails[0].to?.[0] ?? out.emails[0].to, 'student@example.edu');
+  assert.ok(out.emails[0].headers?.['List-Unsubscribe'], 'a marketing email went out with no List-Unsubscribe');
+  assert.equal(out.result.delivered, 1, 'a mailed generic reminder was not counted as delivered');
+  assert.equal(out.result.emailed, 1);
+  assert.equal(out.result.deferred, 0, 'the generic tier was deferred, which is the old refusal');
+  assert.equal(out.result.refunded, 0);
+  assert.ok(!out.names.includes('defer_reminder_push'), 'a mailed reminder was deferred');
+  assert.ok(!out.names.includes('refund_reminder_push'), 'a mailed reminder was refunded');
 });
 
 test('a student who HAS a device is still refunded when the push fails, not deferred', () => {
-  // The asymmetry, and it is the half that is easy to get wrong. The defer above
-  // is for "we had nothing worth mailing"; this is "we had something and the
-  // transport dropped it". Only the second is a failure, and only a failure may
-  // null last_reminder_at to try again -- which is exactly what a student with a
+  // The asymmetry, and it is the half that is easy to get wrong. A defer is for
+  // "we had nothing to send"; this is "we had something and the transport
+  // dropped it". Only the second is a failure, and only a failure may null
+  // last_reminder_at to try again -- which is exactly what a student with a
   // flaky endpoint needs and what a student with no endpoint must never get.
+  // Push-only reach, so there is no email fallback to rescue the send.
+  const out = runConfigured(TICK_AND_MAIL, {
+    rpcByName: {
+      claim_reminder_pushes: { data: [{ out_user_id: CLAIMED_ID, out_reach: 'push' }] },
+      refund_reminder_push: { data: true },
+      defer_reminder_push: { data: true },
+    },
+    env: MAIL_ON,
+    subs: [LOG_SUB],
+    profileRows: MAIL_PROFILE,
+    pushStatus: 500,
+  });
+
+  assert.equal(out.emails.length, 0, 'a push-only student was emailed');
+  assert.equal(out.result.refunded, 1, 'a failed push was not refunded');
+  assert.equal(out.result.deferred, 0, 'a failed push was deferred, which holds the student for 72 hours');
+  assert.ok(out.names.includes('refund_reminder_push'));
+  assert.ok(!out.names.includes('defer_reminder_push'));
+});
+
+test('a failed push falls back to email for a student who has both, whatever the tier', () => {
+  // The same failed push with email reach as well. Before 2026-10-26 the generic
+  // tier this lands on was refused a mailbox, so this student was refunded; now
+  // every tier is emailable, so the mailbox catches what the device dropped.
   const out = runConfigured(TICK_AND_MAIL, {
     rpcByName: {
       claim_reminder_pushes: { data: [{ out_user_id: CLAIMED_ID, out_reach: 'both' }] },
@@ -1155,9 +1173,12 @@ test('a student who HAS a device is still refunded when the push fails, not defe
     pushStatus: 500,
   });
 
-  assert.equal(out.result.refunded, 1, 'a failed push was not refunded');
-  assert.equal(out.result.deferred, 0, 'a failed push was deferred, which holds the student for 72 hours');
-  assert.ok(out.names.includes('refund_reminder_push'));
+  assert.equal(out.emails.length, 1, 'the failed push was not followed by an email');
+  assert.equal(out.result.delivered, 1);
+  assert.equal(out.result.emailed, 1);
+  assert.equal(out.result.refunded, 0, 'a reminder that landed in a mailbox was refunded anyway');
+  assert.equal(out.result.deferred, 0);
+  assert.ok(!out.names.includes('refund_reminder_push'));
   assert.ok(!out.names.includes('defer_reminder_push'));
 });
 

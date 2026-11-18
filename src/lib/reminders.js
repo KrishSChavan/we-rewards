@@ -710,7 +710,10 @@ async function deferReminder(userId) {
  * The TIER RULE lives in pointsReminder, which returns null for a tier that may
  * not be emailed. Keeping it in the pure template rather than here is what makes
  * it testable without a database, and what stops a future tier being emailed by
- * default just because somebody added it to the cascade.
+ * default just because somebody added it to the cascade. Since 2026-10-26 every
+ * tier the cascade produces is emailable (see EMAILABLE_REMINDER_KINDS), so the
+ * refusal below now fires only for a candidate missing the facts its own tier
+ * promises, which pickReminder never builds.
  *
  * @returns {Promise<{sent: boolean, reason: string|null}>}
  *   reason is 'tier_not_emailable' when the words were refused rather than the
@@ -719,8 +722,7 @@ async function deferReminder(userId) {
 async function emailReminder(userId, candidate, deals) {
   const vendorId = candidateVendorId(candidate, deals);
   // Composed BEFORE the profile is read, because the tier rule is the cheapest
-  // test and the commonest refusal: no point querying for an address we are not
-  // going to use.
+  // test: no point querying for an address we are not going to use.
   if (!pointsReminder(candidate)) return { sent: false, reason: 'tier_not_emailable' };
 
   const refused = (reason, name) => {
@@ -1049,12 +1051,13 @@ async function reminderTick(t) {
       // Three outcomes, and the third is the one worth reading twice:
       //
       //   * mailed      -> delivered, like a push.
-      //   * not mailable -> DEFERRED, not refunded. pointsReminder returns null
-      //     for the discover and generic tiers, which say nothing true of this
-      //     student in particular and so do not go in a mailbox (see
-      //     EMAILABLE_REMINDER_KINDS). A refund would null last_reminder_at,
-      //     put them back at the head of a queue ordered oldest-first, and have
-      //     the next tick compose the same generic tier and do it again --
+      //   * not mailable -> DEFERRED, not refunded. Until 2026-10-26
+      //     pointsReminder returned null for the discover and generic tiers,
+      //     and this was the commonest outcome for an email-only student. Every
+      //     tier is emailable now (see EMAILABLE_REMINDER_KINDS), so this is a
+      //     safety net for a malformed candidate. A refund would null
+      //     last_reminder_at, put them back at the head of a queue ordered
+      //     oldest-first, and have the next tick compose the same thing again --
       //     forever, burning a slot every thirty seconds. Only a student with
       //     NO endpoint is deferred: for one whose push genuinely failed, the
       //     refund is still the right answer and the loop below gives it.
@@ -1070,8 +1073,8 @@ async function reminderTick(t) {
 
       if (accepted === 0 && !emailSent && emailRefused === 'tier_not_emailable' && reach === 'email') {
         // Nothing failed and nothing was sent: this student has no device and
-        // today we have nothing worth mailing them. Give the shared budget back
-        // and let their cadence gate stand.
+        // the template could not write a true sentence from this candidate.
+        // Give the shared budget back and let their cadence gate stand.
         deferred += 1;
         const didDefer = await deferReminder(userId);
         logReminder({

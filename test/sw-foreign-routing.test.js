@@ -77,6 +77,13 @@ describe('FOREIGN: navigations the student worker must leave to the server', () 
     assert.equal(navigate('/.well-known/apple-app-site-association'), false);
   });
 
+  test('the About page passes through (v110), without swallowing look-alikes', () => {
+    for (const p of ['/about', '/about/']) {
+      assert.equal(navigate(p), false, `${p} must always come from the server`);
+    }
+    assert.equal(navigate('/aboutface'), true, "'about' must match the whole segment");
+  });
+
   test('the other apps and the server routes still pass through', () => {
     for (const p of ['/terminal', '/terminal/', '/r/abc', '/api/x']) {
       assert.equal(navigate(p), false, `${p} must reach the server`);
@@ -91,10 +98,10 @@ describe('FOREIGN: navigations the student worker must leave to the server', () 
 });
 
 describe('the cache version', () => {
-  test('is at least v106, the bump that put /t in FOREIGN', () => {
+  test('is at least v110, the bump that put /about in FOREIGN', () => {
     const m = /const CACHE = 'werewards-v(\d+)'/.exec(SRC);
     assert.ok(m, 'CACHE constant not found in sw.js');
-    assert.ok(Number(m[1]) >= 106,
+    assert.ok(Number(m[1]) >= 110,
       `CACHE is v${m[1]}: an installed PWA only learns FOREIGN changed when this string does`);
   });
 });

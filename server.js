@@ -53,10 +53,14 @@ import { TERMS_DOCUMENTS } from './src/lib/terms.js';
 import {
   verifyPunchToken, mintPunchBinding, PUNCH_BINDING_COOKIE, PUNCH_HOLD_TTL_SECONDS,
 } from './src/lib/punch.js';
-import { robotsTxt, sitemapXml, STATIC_SITEMAP_PATHS } from './src/lib/seo.js';
-import { spotsIndexHtml, spotPageHtml, publicSpots, publicSpot, isIndexable } from './src/lib/spots-page.js';
+import {
+  robotsTxt, sitemapXml, staticSitemapEntries, stampSameAs, indexNowKey, latestDay,
+} from './src/lib/seo.js';
+import {
+  spotsIndexHtml, spotPageHtml, publicSpots, publicSpot, isIndexable, spotDatesOrEmpty, spotLastmod,
+} from './src/lib/spots-page.js';
 import { publicSpotReviews, reviewSummariesOrEmpty } from './src/lib/reviews.js';
-import { howItWorksHtml, faqHtml } from './src/lib/content-pages.js';
+import { howItWorksHtml, faqHtml, aboutHtml } from './src/lib/content-pages.js';
 import { supportHtml } from './src/lib/support-page.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -697,9 +701,11 @@ function serveShell(mount, root, dir) {
     const key = `${htmlPath}|${legacy ? 'legacy' : 'modern'}`;
     let html = renderedShells.get(key);
     if (html == null) {
-      html = versionAssets(fs.readFileSync(htmlPath, 'utf8'), mount, root)
+      // stampSameAs fills the landing page's Organization sameAs from
+      // SOCIAL_PROFILES (src/lib/seo.js); no other shell carries the slot.
+      html = stampSameAs(versionAssets(fs.readFileSync(htmlPath, 'utf8'), mount, root)
         .replace(CAPABLE_SLOT, legacy ? CAPABLE_META : '')
-        .replace(POSTHOG_SLOT, replayMeta);
+        .replace(POSTHOG_SLOT, replayMeta));
       if (IS_TEST_ENV) html = markTestEnv(html);
       renderedShells.set(key, html);
     }
@@ -894,14 +900,23 @@ app.get('/sitemap.xml', async (req, res) => {
   // must not 500 the sitemap: the static pages are the ones that matter, and a
   // sitemap missing its vendor section for an hour is a far smaller problem
   // than one that answers Googlebot with an error.
-  let spotPaths = [];
+  //
+  // Every entry carries a REAL <lastmod> (see sitemapXml in seo.js): the static
+  // pages their hand-kept copy date, each spot its record's own date, and
+  // /spots the newest of those. A failed dates read leaves the spot entries at
+  // their creation date rather than failing the sitemap.
+  const entries = staticSitemapEntries();
   try {
-    const spots = await publicSpots();
+    const [spots, dates] = await Promise.all([publicSpots(), spotDatesOrEmpty()]);
     // Only the spots that are actually indexable. A page this app serves with
     // `noindex` and simultaneously submits in its sitemap sends two opposite
     // instructions, and Search Console reports the whole sitemap as containing
     // errors rather than quietly taking the noindex at its word.
-    spotPaths = spots.filter(isIndexable).map((s) => `/spots/${s.slug}`);
+    const spotEntries = spots.filter(isIndexable)
+      .map((s) => ({ path: `/spots/${s.slug}`, lastmod: spotLastmod(s, dates) }));
+    const index = entries.find((e) => e.path === '/spots');
+    if (index) index.lastmod = latestDay(index.lastmod, ...spotEntries.map((e) => e.lastmod));
+    entries.push(...spotEntries);
   } catch (err) {
     await logError({
       source: 'server',
@@ -913,7 +928,20 @@ app.get('/sitemap.xml', async (req, res) => {
     });
   }
   res.set('Cache-Control', 'public, max-age=3600');
-  res.type('application/xml').send(sitemapXml([...STATIC_SITEMAP_PATHS, ...spotPaths]));
+  res.type('application/xml').send(sitemapXml(entries));
+});
+
+// ---- IndexNow key file: /<INDEXNOW_KEY>.txt ----
+// IndexNow proves a site owns the URLs it announces by fetching this file and
+// expecting the key as its whole body (see indexNowKey in src/lib/seo.js). The
+// key is public by design. Only the one exact path answers, and only while
+// INDEXNOW_KEY is set; every other .txt falls through to the static mount.
+// Read per request so a config change needs no code path of its own.
+app.get(/^\/[A-Za-z0-9-]{8,128}\.txt$/, (req, res, next) => {
+  const key = indexNowKey();
+  if (!key || req.path !== `/${key}.txt`) return next();
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.type('text/plain').send(key);
 });
 
 // ---- iOS Universal Links: /.well-known/apple-app-site-association ----
@@ -951,6 +979,10 @@ app.get(['/how-it-works', '/how-it-works/'], (_req, res) => {
 app.get(['/faq', '/faq/'], (_req, res) => {
   res.set('Cache-Control', 'public, max-age=3600');
   res.type('html').send(faqHtml());
+});
+app.get(['/about', '/about/'], (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.type('html').send(aboutHtml());
 });
 
 // ---- Support (src/lib/support-page.js) ----
@@ -1000,9 +1032,12 @@ async function spotsUnavailable(err, req, res) {
 
 app.get(['/spots', '/spots/'], async (req, res) => {
   try {
-    const spots = await publicSpots();
+    // Dates never throw (spotDatesOrEmpty): a dates outage costs dateModified,
+    // not the page.
+    const [spots, dates] = await Promise.all([publicSpots(), spotDatesOrEmpty()]);
+    const lastmod = latestDay(...spots.filter(isIndexable).map((s) => spotLastmod(s, dates)));
     res.set('Cache-Control', 'public, max-age=300');
-    res.type('html').send(spotsIndexHtml(spots));
+    res.type('html').send(spotsIndexHtml(spots, { lastmod }));
   } catch (err) {
     await spotsUnavailable(err, req, res);
   }
@@ -1017,10 +1052,16 @@ app.get('/spots/:slug', async (req, res) => {
     if (!spot) return sendNotFound(req, res);
     // Reviews (migration-066). Both reads never throw: a reviews outage drops
     // the section, it does not 503 a page that rendered fine without it.
-    const [summaries, reviews] = await Promise.all([reviewSummariesOrEmpty(), publicSpotReviews(spot.id, 5)]);
+    const [summaries, reviews, dates] = await Promise.all([
+      reviewSummariesOrEmpty(), publicSpotReviews(spot.id, 5), spotDatesOrEmpty(),
+    ]);
     const summary = summaries.byVendor.get(spot.id);
     res.set('Cache-Control', 'public, max-age=300');
-    res.type('html').send(spotPageHtml(spot, summaries.available ? { avg: summary?.avg ?? null, count: summary?.count ?? 0, reviews } : null));
+    res.type('html').send(spotPageHtml(
+      spot,
+      summaries.available ? { avg: summary?.avg ?? null, count: summary?.count ?? 0, reviews } : null,
+      { lastmod: spotLastmod(spot, dates) },
+    ));
   } catch (err) {
     await spotsUnavailable(err, req, res);
   }

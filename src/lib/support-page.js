@@ -45,7 +45,8 @@
  * stored money as a very different kind of app.
  */
 
-import { absoluteUrl } from './seo.js';
+import { absoluteUrl, PAGE_DATES } from './seo.js';
+import { jsonLdScript, webPageJsonLd } from './page-shell.js';
 
 /** The one address a student or a reviewer can write to. */
 const SUPPORT_EMAIL = 'contactwerewards@gmail.com';
@@ -247,12 +248,23 @@ html { touch-action: auto; }
 }
 `;
 
-/** The full document. */
+/**
+ * The full document.
+ *
+ * In the sitemap since the About page went in (seo.js), so it is held to the
+ * same bar as the other public pages: a 30 to 60 character title, an opening
+ * sentence that says what the page is, and a WebPage node. That node is
+ * ld+json, a data block the CSP never executes, so "this page ships no
+ * script" still holds.
+ */
 export function supportHtml() {
   const url = absoluteUrl('/support');
-  const title = 'WeRewards Support';
+  const title = 'WeRewards Support: help with points and rewards';
   const description =
     'Get help with WeRewards. Email our support team, read answers about earning and redeeming points, and find out how to delete your account.';
+  const webPage = jsonLdScript(webPageJsonLd({
+    path: '/support', title, heading: 'Support', description, dates: PAGE_DATES['/support'],
+  }));
 
   const faq = FAQ.map((it) => `        <details class="sup-faq">
           <summary>${it.q}</summary>
@@ -281,6 +293,7 @@ export function supportHtml() {
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
   <style>${STYLES}</style>
+  ${webPage}
 </head>
 <body>
   <header class="nav">
@@ -289,7 +302,7 @@ export function supportHtml() {
 
   <main class="sup">
     <h1>Support</h1>
-    <p class="sup-lede">Questions, problems, or feedback? We read everything.</p>
+    <p class="sup-lede">WeRewards Support is how you reach the people who run WeRewards. Questions, problems, or feedback? We read everything.</p>
 
     <section class="sup-section">
       <h2 class="sup-label">EMAIL US</h2>
@@ -317,6 +330,7 @@ ${faq}
   <footer class="footer sup-footer">
     <div class="footer-inner">
       <nav class="footer-links" aria-label="Footer">
+        <a href="/about">About</a>
         <a href="/legal/student-terms-of-service.html">Terms of Service</a>
         <a href="/legal/student-privacy-policy.html">Privacy Policy</a>
       </nav>

@@ -1320,7 +1320,8 @@ internal tool.
 **Where it lives.** `src/lib/seo.js` (robots.txt, the sitemap, the canonical
 origin), `src/lib/page-shell.js` (the shared document shell and the Organization
 / WebSite structured data), `src/lib/spots-page.js` (`/spots`), and
-`src/lib/content-pages.js` (`/how-it-works`, `/faq`). The five hand-authored
+`src/lib/content-pages.js` (`/how-it-works`, `/faq`, `/about`) and
+`src/lib/support-page.js` (`/support`, the contact route). The five hand-authored
 shells under `public/` keep their own head tags in place; the absolute URLs in
 both have to agree, which is why every one of them is built from
 `CANONICAL_ORIGIN`.
@@ -1353,7 +1354,25 @@ address.
 | `/spots/<slug>` | same cached read | `Restaurant`/`LocalBusiness` + `PostalAddress` |
 | `/how-it-works` | constants in `content-pages.js` | `HowTo` |
 | `/faq` | one `FAQ` array | rendered AND marked up from the same array, so they cannot drift |
-| `/robots.txt`, `/sitemap.xml` | `seo.js` | sitemap lists only indexable spots |
+| `/about` | constants in `content-pages.js` | who runs it, since when, where, contact; every claim sourced in the file |
+| `/support` | `support-page.js` | the App Store support URL, and the footer's Contact link |
+| `/robots.txt`, `/sitemap.xml` | `seo.js` | sitemap lists only indexable spots, each with a real `<lastmod>` |
+| `/<INDEXNOW_KEY>.txt` | `seo.js` | only while `INDEXNOW_KEY` is set; IndexNow's ownership check |
+
+**Every indexable page carries a WebPage node and a real date.** `layout()`
+emits a `WebPage` (headline, author/publisher = the Organization, datePublished,
+dateModified) ahead of each page's own structured data. The dates, and the
+sitemap's `<lastmod>`, are never the deploy time: static pages read
+`PAGE_DATES` in `seo.js`, which is hand-kept, so **changing what a visitor
+reads on a static page means bumping its `modified` there in the same commit**.
+Spot pages read `vendors.page_updated_at` (migration-070, kept by triggers on
+vendors, rewards and vendor_reviews), with a created_at fallback until 070 is
+applied, floored at the spot template's own date.
+
+**Titles 30 to 60 characters, descriptions 110 to 160.** Spot pages build
+both from candidates (`spotTitle`, `spotDescription`) that drop words, never cut
+them; two locations of one business are titled by their location label or
+street so they do not share a title.
 
 **Three rules the spot pages follow, each for a reason that is not obvious.**
 
@@ -1391,8 +1410,11 @@ its name parsed as markup.
 
 **Off-site work the code cannot do.** Google Search Console and Bing Webmaster
 Tools verification, sitemap submission, social profiles feeding `SOCIAL_PROFILES`
-(the `sameAs` array), and confirming Cloudflare is neither replacing
-`/robots.txt` nor challenging Bingbot and Applebot.
+(the `sameAs` array, on every server page AND the landing page via
+`stampSameAs`), setting `INDEXNOW_KEY` on the dyno and running
+`npm run indexnow` after a deploy, applying migration-070, and confirming
+Cloudflare is neither replacing `/robots.txt` nor challenging Bingbot and
+Applebot.
 
 ## Tests
 
