@@ -775,6 +775,30 @@
                 </span>
               </button>
 
+              <!-- The Daily Jam (migration-071): Anagram Jam's three words a
+                   day, each word got paying community points. Right under the
+                   balance it pays into. Hidden unless the program is on
+                   (GET /api/me/tier's dailyGame, painted by renderJamCard).
+
+                   TWO LINES, deliberately: the rules live in the sheet, the way
+                   Receipt's do, because Home is tuned to fit once and this card
+                   comes out of the spot row's share. The three tiles are the
+                   day's words (5, 7 and 9 letters) and go green as they're paid,
+                   so "words left today" is visible without opening anything.
+                   NEW (the unlock violet) goes after the first open. -->
+              <button id="jam-card" class="jam-card" type="button"
+                      aria-haspopup="dialog" aria-expanded="false" aria-controls="jam-modal" hidden>
+                <span class="jam-icon" aria-hidden="true"><img src="/icons/anagram-jam.png" alt="" width="46" height="46" /></span>
+                <span class="jam-body">
+                  <span class="jam-label"><span id="jam-num">DAILY JAM</span> <span id="jam-new" class="jam-new" hidden>NEW</span></span>
+                  <span class="jam-row">
+                    <span id="jam-words" class="jam-words" aria-hidden="true"><i data-level="easy">5</i><i data-level="medium">7</i><i data-level="hard">9</i></span>
+                    <span id="jam-line" class="jam-line"></span>
+                  </span>
+                </span>
+                <span id="jam-go" class="jam-go" aria-hidden="true">Play</span>
+              </button>
+
               <!-- The ways to earn, ranked rather than stacked. They used to be
                    three full-width rows, which spent about 150px of a screen
                    that is tuned to fit exactly once (see .home-main's gap
@@ -2397,6 +2421,60 @@
         <div class="punch-scan-target" aria-hidden="true"></div>
       </div>
       <p id="punch-scan-status" class="punch-scan-status">Point your camera at the visit code on the counter screen.</p>
+    </div>
+  </div>
+
+  <!-- The Daily Jam sheet (migration-071). Full screen, over everything, with
+       Anagram Jam's own page in the frame: openJamSheet() gets a 10-minute
+       launch token from POST /api/me/games/anagram-jam/launch and loads
+       anagramjam.com/daily/?embed=werewards#wr=<token>. The frame only ever
+       NUDGES (postMessage, origin-checked in onJamMessage); points come from
+       POST …/claim, which asks Anagram Jam's server itself. Closes with the ✕
+       or Esc, and claims once more on the way out.
+
+       sandbox: scripts and its own origin (it is a game, with its own storage
+       and socket), forms for its <dialog> boxes, and popups for its share
+       sheet; NOT allow-top-navigation, so nothing in the frame can take the
+       app itself somewhere else. -->
+  <div id="jam-modal" class="overlay jam-sheet" hidden>
+    <div id="jam-panel" class="jam-panel" role="dialog" aria-modal="true" aria-labelledby="jam-title">
+      <div class="jam-bar">
+        <button id="jam-close" class="jam-close" type="button" aria-label="Close the Daily Jam">✕</button>
+        <h2 id="jam-title" class="jam-title"><img src="/icons/anagram-jam.png" alt="" width="26" height="26" />Daily Jam</h2>
+        <span id="jam-earned" class="jam-earned" aria-live="polite"></span>
+      </div>
+      <div class="jam-stage">
+        <iframe id="jam-frame" class="jam-frame" title="Anagram Jam's Daily Jam"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+                allow="clipboard-write; web-share" referrerpolicy="no-referrer"></iframe>
+        <div id="jam-loading" class="jam-cover" aria-hidden="true">
+          <span class="jam-spinner"></span>
+        </div>
+        <div id="jam-problem" class="jam-cover jam-problem" role="alert" hidden>
+          <p id="jam-problem-text">Couldn’t open the Daily Jam.</p>
+          <button id="jam-retry" class="btn-redeem" type="button">Try again</button>
+        </div>
+      </div>
+      <!-- Under the game: Anagram Jam itself, for anyone who wants more of it
+           (rooms, Solo, its app). Links that open a NEW window, which the iOS
+           app's shell hands to iOS (Capacitor's WebViewDelegationHandler: Safari
+           for the site, the App Store app for apps.apple.com), and a browser
+           opens in a tab, so WeRewards itself never navigates away.
+
+           "Open the app" is the App Store page because that is as close as a
+           link can get: Anagram Jam's app has no Universal Links and no URL
+           scheme, so nothing outside it can open it directly. The page says
+           Open when it is installed and Get when it isn't. iPhone only (the
+           app is iPhone-only): openJamSheet() shows it. -->
+      <div class="jam-foot">
+        <div class="jam-links">
+          <a id="jam-site" class="jam-link" href="https://www.anagramjam.com/" target="_blank" rel="noopener noreferrer"
+             aria-label="Open the Anagram Jam website, outside WeRewards">Open website<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 16 16 8M9.5 8H16v6.5" /></svg></a>
+          <a id="jam-app" class="jam-link" href="https://apps.apple.com/app/id6828193475" target="_blank" rel="noopener noreferrer"
+             aria-label="Open the Anagram Jam app, from the App Store" hidden>Open the app<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 16 16 8M9.5 8H16v6.5" /></svg></a>
+        </div>
+        <p id="jam-rules" class="jam-rules"></p>
+      </div>
     </div>
   </div>
 

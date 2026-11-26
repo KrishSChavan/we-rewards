@@ -175,6 +175,10 @@ MAIN FEATURES AND WHERE THEY ARE
                 code, which staff type into their terminal.
   Account tab - profile, notification and location toggles (both opt-in and
                 off by default), Download my data, Delete my account, sign out.
+  Daily Jam   - a card on the Home tab, under Community points: an optional
+                daily word game (three words, three tries at each). Each word
+                solved earns a small number of the app's free community
+                points. See "THE DAILY JAM" below.
 
 NO PAID CONTENT. The app is free, contains no in-app purchases, no
 subscriptions, and no paid tier. Points are earned only by visiting a partner
@@ -182,6 +186,21 @@ restaurant; they cannot be bought, have no cash value, and are not
 transferable (Terms of Service, "No Cash Value"). Partner restaurants pay us
 a subscription for their own staff terminal, which is a separate web product
 that is not part of this app and is not reachable from it.
+
+THE DAILY JAM (Guideline 4.7). The Daily Jam card opens one HTML5 word game,
+Anagram Jam's "Daily Jam", full screen in an embedded web view (an iframe on
+our page; it is not part of the binary and adds no native code). It is free:
+no purchases, no ads and no digital goods, and nothing inside the game links
+out of the app. Below it, our own sheet has two optional buttons: "Open
+website" (anagramjam.com, in Safari) and, on iPhone, "Open the app" (Anagram
+Jam's App Store page). Neither earns anything; the app says only games played
+inside it count. The game cannot reach any native API, device permission or
+user data on the device: it is a sandboxed web page on its own domain. The
+game receives only a pseudonymous player ID and the player's first name, for
+its daily leaderboard (Privacy Policy 2.17), and the leaderboard shows names
+that look offensive as "Player". Its content is three dictionary words a day,
+suitable for every age. The points a solved word earns are verified by our
+server with the game's server, never by the page.
 
 USER-GENERATED CONTENT. The app has none. Nothing a user submits is ever shown
 to another user, so there is no feed, no profile, no messaging, and
@@ -200,6 +219,9 @@ THIRD-PARTY SERVICES
   Resend              - transactional email
   PostHog             - product analytics
   OpenStreetMap       - map tiles and one-time geocoding of partner addresses
+  Anagram Jam         - the Daily Jam word game (anagramjam.com), shown in an
+                        embedded web view. Receives a pseudonymous player ID
+                        and first name. Privacy Policy sections 2.17 and 4.
   Web Push (VAPID)    - opt-in notifications
   Heroku              - hosting
   Stripe              - billing for partner RESTAURANTS only, on the separate
@@ -292,6 +314,17 @@ risks worth closing in the same pass.
       retained), identifiers, usage data via PostHog.
 - [ ] Leave the binary alone. Nothing in this response needs a new build —
       the shell loads `we-rewards.com`, and production is current.
+- [ ] **The Daily Jam (migration-071), if it is switched on when you submit.**
+      The Notes above describe it, so either switch the program on in /admin
+      for the review (the demo account then sees the card) or delete the
+      "Daily Jam" lines from the Notes; a reviewer told about a card they
+      cannot find asks about it. If Anagram Jam is published under the same
+      Apple developer account, add "Anagram Jam is our own game" to that
+      paragraph: it answers 4.7's "who made this content" before it is asked,
+      and it makes the sheet's "Open the app" button (a link to Anagram Jam's
+      App Store page) read as a developer pointing to its own app.
+      Privacy labels: Name is already declared; it is now also shared with
+      Anagram Jam for App Functionality (not tracking).
 
 ## 6. Things already in order
 

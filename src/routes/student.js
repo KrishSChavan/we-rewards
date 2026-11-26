@@ -25,6 +25,10 @@ import { attributeReferral, activeReferralProgram, REFERRAL_DEFAULTS } from '../
 // is the kind of inconsistency a student notices and reports.
 import { bonusBoost, logBonusWindowCredit, studentBonusWindow } from '../lib/bonus-window.js';
 import { maybeAwardSignupBonus } from '../lib/signup-bonus.js';
+import {
+  anagramJamReady, activeGameProgram, claimDailyGame, dayIsClaimable, launchToken, launchUrl,
+  playerIdFor, boardName, studentDailyGame, utcDay, TOKEN_SECONDS,
+} from '../lib/anagram-jam.js';
 import { emailEnabled } from '../lib/email.js';
 import {
   normalizeStudentEmail,
@@ -1415,8 +1419,16 @@ router.get('/tier', requireConsent, async (req, res, next) => {
     // Never fails this response: studentBonusWindow resolves to null on any
     // read failure (see src/lib/bonus-window.js), and a missing banner is
     // survivable where a 500 on the home screen is not.
-    const bonusWindow = await studentBonusWindow(tierProfile.multiplier);
-    res.json({ ...tierProfile, bonusWindow });
+    //
+    // `dailyGame` rides along the same way (migration-071): Home's Daily Jam
+    // card, or null when there is no game on. Read from our own rows only, for
+    // the day the app says it is where the student is (?day=), so opening Home
+    // never waits on Anagram Jam. Also null on any failure.
+    const [bonusWindow, dailyGame] = await Promise.all([
+      studentBonusWindow(tierProfile.multiplier),
+      studentDailyGame(req.user.id, dayIsClaimable(req.query.day) ? req.query.day : utcDay()),
+    ]);
+    res.json({ ...tierProfile, bonusWindow, dailyGame });
   } catch (err) {
     next(err);
   }
@@ -1436,6 +1448,101 @@ router.get('/community', requireConsent, async (req, res, next) => {
       .maybeSingle();
     if (error) throw error;
     res.json({ balance: data?.balance ?? 0, lifetimeEarned: data?.lifetime_earned ?? 0 });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ---------- the Daily Jam (migration-071, src/lib/anagram-jam.js) ----------
+   Anagram Jam's daily word game, played inside the app. Two calls: launch
+   (a 10-minute token for the frame) and claim (ask Anagram Jam's server how the
+   day went, and pay for it). Neither trusts anything the game's page says. */
+
+// One student's budget for both calls: an open game asks for a token every 10
+// minutes and claims after each word and on close, so a few a minute is normal
+// and 60 in 15 minutes is a script. Each claim is a call to Anagram Jam, which
+// is what this protects.
+const gameLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  keyGenerator: (req) => `u:${req.user?.id ?? req.ip}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'RATE_LIMITED', message: 'Too many tries at once, wait a few minutes and try again.' },
+});
+
+const GAME_UNAVAILABLE = { error: 'GAME_UNAVAILABLE', message: 'The Daily Jam isn’t available right now.' };
+const GAME_OFF = { error: 'GAME_OFF', message: 'The Daily Jam isn’t on right now.' };
+
+/**
+ * POST /api/me/games/anagram-jam/launch
+ * → { url, token, expiresIn }: the frame's address with a fresh launch token
+ * after the '#', and the token on its own, which the app hands to an open frame
+ * whose token has run out. The token names the student by their stand-in id and
+ * first name only (see the header of src/lib/anagram-jam.js).
+ */
+router.post('/games/anagram-jam/launch', requireConsent, gameLimiter, async (req, res, next) => {
+  try {
+    if (!anagramJamReady()) return res.status(503).json(GAME_UNAVAILABLE);
+    if (!(await activeGameProgram())) return res.status(409).json(GAME_OFF);
+    const token = launchToken({
+      playerId: playerIdFor(req.user.id),
+      name: boardName({ name: req.profile?.name, email: req.profile?.email }),
+      // The page the student is on, which is this origin (the API is same-origin
+      // with the app, in a browser and in the iOS app alike): where the frame
+      // sends its messages.
+      origin: `${req.protocol}://${req.get('host')}`,
+    });
+    res.set('Cache-Control', 'no-store');
+    res.json({ url: launchUrl(token), token, expiresIn: TOKEN_SECONDS });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/me/games/anagram-jam/claim  { day: 'YYYY-MM-DD' }
+ * Asks Anagram Jam's server how the student did on `day` (their own date) and
+ * pays every word owed that has not been paid. Safe to call any number of times.
+ * → { awarded, day, number, paid, points, words, streak, paused, community }
+ * Refusals: GAME_DAY_INVALID (not yesterday, today or tomorrow by the server's
+ * date), GAME_OFF, GAME_UNAVAILABLE, and GAME_UNREACHABLE when Anagram Jam does
+ * not answer within 3 seconds — nothing is lost, the next claim pays it.
+ */
+router.post('/games/anagram-jam/claim', requireConsent, gameLimiter, async (req, res, next) => {
+  try {
+    const day = req.body?.day;
+    if (!dayIsClaimable(day)) {
+      return res.status(400).json({ error: 'GAME_DAY_INVALID', message: 'That Daily Jam is over. Today’s is still on.' });
+    }
+    if (!anagramJamReady()) return res.status(503).json(GAME_UNAVAILABLE);
+    const program = await activeGameProgram();
+    if (!program) return res.status(409).json(GAME_OFF);
+
+    let claim;
+    try {
+      claim = await claimDailyGame({ userId: req.user.id, day, program });
+    } catch (err) {
+      if (err?.code !== 'GAME_UNREACHABLE') throw err;
+      console.warn(`[anagram-jam] claim for ${req.user.id} on ${day} failed: ${err.message}`);
+      return res.status(503).json({
+        error: 'GAME_UNREACHABLE',
+        message: 'Couldn’t check your words with the Daily Jam just now. They’re saved, so try again in a minute.',
+      });
+    }
+    // Switched off between the read above and paying (award_game_word checks
+    // again at the moment it pays): say so rather than report a claim of 0.
+    if (claim.off) return res.status(409).json(GAME_OFF);
+
+    const { data: wallet, error } = await supabaseAdmin
+      .from('community_balances')
+      .select('balance')
+      .eq('user_id', req.user.id)
+      .maybeSingle();
+    if (error) throw error;
+    const { off, ...out } = claim;
+    res.set('Cache-Control', 'no-store');
+    res.json({ ...out, community: wallet?.balance ?? 0 });
   } catch (err) {
     next(err);
   }
@@ -3041,6 +3148,8 @@ router.get('/export', async (req, res, next) => {
     }
     // Optional for the same reason: the server can ship before migration-066.
     if (reviews.error) console.warn(`[export] reviews section unavailable: ${reviews.error.message} (migration-066 applied?)`);
+    // And before migration-071. Never rejects.
+    const dailyJam = await exportDailyJam(uid);
 
     res.setHeader('Content-Disposition', 'attachment; filename="werewards-data.json"');
     res.json({
@@ -3115,11 +3224,44 @@ router.get('/export', async (req, res, next) => {
         invitesSent: invitesSent.data ?? [],
         inviteUsed: inviteUsed.data ?? null,
       },
+      // The Daily Jam (migration-071): the words we paid for, and the stand-in
+      // id the game knows them by, which is what they would quote to Anagram
+      // Jam to ask about what it holds.
+      dailyJam,
     });
   } catch (err) {
     next(err);
   }
 });
+
+/**
+ * The Daily Jam section of "Download my data": { playerId, awards }. playerId
+ * is null when the game is not set up on this server. Never rejects, for the
+ * reason exportNotificationRows gives.
+ */
+export async function exportDailyJam(uid) {
+  let playerId = null;
+  try {
+    if (anagramJamReady()) playerId = playerIdFor(uid);
+  } catch {
+    // no key, no id
+  }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('game_awards')
+      .select('day, level, points, created_at')
+      .eq('user_id', uid)
+      .order('day', { ascending: false });
+    if (error) {
+      console.warn(`[export] Daily Jam section unavailable: ${error.message} (migration-071 applied?)`);
+      return { playerId, awards: [] };
+    }
+    return { playerId, awards: data ?? [] };
+  } catch (err) {
+    console.warn(`[export] Daily Jam section unavailable: ${err?.message ?? err}`);
+    return { playerId, awards: [] };
+  }
+}
 
 /**
  * The student's own notification_log rows for "Download my data", newest first.

@@ -175,6 +175,9 @@ function bootFailed(message) {
   $('bw-toggle').addEventListener('click', toggleBonusWindow);
   $('bw-delete').addEventListener('click', deleteBonusWindow);
   $('bw-push-btn').addEventListener('click', composeBonusWindowPush);
+  $('dj-form').addEventListener('submit', saveDailyJam);
+  $('dj-toggle').addEventListener('click', toggleDailyJam);
+  $('dj-delete').addEventListener('click', deleteDailyJam);
   // The per-tier preview is the only thing in this tab that answers a question
   // the operator has BEFORE they save ("what does a cap of 3 actually do?"), so
   // it repaints as they change the knobs rather than after a round trip.
@@ -3367,6 +3370,7 @@ function renderIncentives() {
   renderReferralPanel();
   renderSignupPanel();
   renderBonusWindowPanel();
+  renderDailyJamPanel();
   renderPastIncentives();
 }
 
@@ -3711,6 +3715,64 @@ function composeBonusWindowPush() {
   setView('broadcast');
 }
 
+/* ---------- panel 4: the Daily Jam (migration-071) ----------
+   Anagram Jam's daily words, played from a card on Home, each word a student
+   gets paying community points. src/lib/anagram-jam.js has the rules; this
+   panel is only their knobs. The budget is REQUIRED (the server refuses a
+   program without one): this pays every student every day it is on. */
+
+// Mirrors DAILY_GAME_DEFAULTS in src/lib/anagram-jam.js. Pre-fill only.
+const DAILY_GAME_DEFAULTS = { pointsPerWord: 1, wordsPerDay: 3, streakBonus: 5, streakEvery: 7 };
+const DAILY_GAME_BUDGET = 1500;   // what a new program's form starts at
+
+function renderDailyJamPanel() {
+  const p = currentIncentive('daily_game');
+  const cfg = { ...DAILY_GAME_DEFAULTS, ...(p?.config ?? {}) };
+
+  $('dj-name').value = p?.name ?? 'Daily Jam';
+  $('dj-points').value = cfg.pointsPerWord;
+  $('dj-words').value = cfg.wordsPerDay;
+  $('dj-streak').value = cfg.streakBonus;
+  $('dj-every').value = cfg.streakEvery;
+  $('dj-budget').value = p ? (p.budget_points ?? '') : DAILY_GAME_BUDGET;
+  $('dj-starts').value = toLocalInput(p?.starts_at);
+  $('dj-ends').value = toLocalInput(p?.ends_at);
+
+  paintProgram('dj', p);
+
+  const note = $('dj-note');
+  if (p) {
+    // gameProblem comes from the server: the game also needs its two secrets in
+    // the server's config and the terms that disclose it posted, and without
+    // either the card never shows, switched on or not. That is the first thing
+    // to know when "it's on but nobody sees it".
+    const missing = p.gameProblem
+      ? ` ⚠ ${p.gameProblem} Students can’t see the game until that’s fixed, even switched on.`
+      : '';
+    note.textContent = `${budgetLine(p)}. ${num(p.payouts ?? 0)} payouts so far.${missing}`;
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+  }
+}
+
+function dailyJamBody() {
+  const val = (id) => $(id).value.trim();
+  return {
+    kind: 'daily_game',
+    name: val('dj-name'),
+    budgetPoints: val('dj-budget'),
+    startsAt: val('dj-starts'),
+    endsAt: val('dj-ends'),
+    config: {
+      pointsPerWord: val('dj-points'),
+      wordsPerDay: val('dj-words'),
+      streakBonus: val('dj-streak'),
+      streakEvery: val('dj-every'),
+    },
+  };
+}
+
 /* ---------- previous programs (both kinds) ---------- */
 
 function renderPastIncentives() {
@@ -3718,6 +3780,7 @@ function renderPastIncentives() {
     ...pastIncentives('referral'),
     ...pastIncentives('signup_domain'),
     ...pastIncentives('bonus_window'),
+    ...pastIncentives('daily_game'),
   ];
   const wrap = $('inc-past-list');
   $('inc-past').hidden = past.length === 0;
@@ -3727,6 +3790,7 @@ function renderPastIncentives() {
     referral: 'Refer a friend',
     signup_domain: 'Signup bonus',
     bonus_window: 'Double points weekend',
+    daily_game: 'Daily Jam',
   };
 
   past.forEach((p) => {
@@ -3813,6 +3877,7 @@ async function saveProgram(prefix, kind, body) {
 function saveIncentive(e) { e.preventDefault(); saveProgram('inc', 'referral', incentiveBody()); }
 function saveSignup(e) { e.preventDefault(); saveProgram('sb', 'signup_domain', signupBody()); }
 function saveBonusWindow(e) { e.preventDefault(); saveProgram('bw', 'bonus_window', bonusWindowBody()); }
+function saveDailyJam(e) { e.preventDefault(); saveProgram('dj', 'daily_game', dailyJamBody()); }
 
 async function patchIncentive(id, patch, prefix = 'inc') {
   $(`${prefix}-error`).hidden = true;
@@ -3898,6 +3963,34 @@ function toggleBonusWindow() {
   if (!confirm(`Turn off “${p.name}”?\n\nPoints go back to normal rates within about 30 seconds. Purchases already made keep what they earned.`)) return;
   patchIncentive(p.id, { active: false }, 'bw');
 }
+
+/**
+ * The confirm says what turning it on DOES, in numbers: the card appears on
+ * every student's Home and starts paying, up to the budget.
+ */
+function toggleDailyJam() {
+  const p = currentIncentive('daily_game');
+  if (!p) return;
+  const cfg = { ...DAILY_GAME_DEFAULTS, ...(p.config ?? {}) };
+  if (!p.active) {
+    const per = `${cfg.pointsPerWord} community point${cfg.pointsPerWord === 1 ? '' : 's'}`;
+    const words = cfg.wordsPerDay >= 3 ? 'every word they get' : `the first ${cfg.wordsPerDay === 1 ? 'word' : `${cfg.wordsPerDay} words`} they get each day`;
+    const streak = cfg.streakBonus > 0 ? `, plus ${cfg.streakBonus} for every ${cfg.streakEvery}-day streak` : '';
+    const ready = p.gameProblem
+      ? `\n\n⚠ ${p.gameProblem} Nobody will see it until that's fixed.`
+      : '';
+    if (!confirm(
+      `Turn on “${p.name}”?\n\n`
+      + `The Daily Jam card appears on every student's Home. ${per} for ${words}${streak}, `
+      + `until ${num(p.budget_points ?? 0)} points have been paid in all.${ready}`
+    )) return;
+    return patchIncentive(p.id, { active: true }, 'dj');
+  }
+  if (!confirm(`Turn off “${p.name}”?\n\nThe card leaves Home and no more words are paid. Points already paid stay where they are.`)) return;
+  patchIncentive(p.id, { active: false }, 'dj');
+}
+
+function deleteDailyJam() { deleteCurrent('dj', 'daily_game'); }
 
 function deleteIncentive() { deleteCurrent('inc', 'referral'); }
 function deleteSignupIncentive() { deleteCurrent('sb', 'signup_domain'); }
@@ -4063,6 +4156,7 @@ const GRANT_KINDS = {
   manual: 'By hand',
   referral_friend: 'Referral · friend',
   referral_referrer: 'Referral · referrer',
+  daily_game: 'Daily Jam',
 };
 
 function renderGrants() {

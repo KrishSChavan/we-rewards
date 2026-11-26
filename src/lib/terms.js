@@ -310,12 +310,33 @@
 //
 // ⚠ THE PAYOUT-SURFACE WARNING AT THE TOP OF THIS FILE STILL APPLIES, and
 // nothing in this bump widens it.
-export const TERMS_VERSION = '2026-10-18';
+// 2026-11-18: the Daily Jam (ToS §4.7, Policy §2.17, and new rows in §3, §4, §5
+// and §6; migration-071). Material because it names a NEW RECIPIENT of personal
+// data: Anagram Jam receives each player's first name and shows it on a public
+// leaderboard, and §4 promises to list every third party student data reaches —
+// an unlisted one is a disclosure gap, not an omission (the 2026-08-20 test).
+// It is also a new way to earn, under the promotion rules of §4.7.
+//
+// ⚠ DAILY_JAM_TERMS_VERSION BELOW IS THE GATE, NOT THIS LINE, exactly as
+// EVERYONE_DEALS_TERMS_VERSION is for all-student deals: anagramJamReady() in
+// src/lib/anagram-jam.js is false while TERMS_VERSION is older than it, so the
+// card never shows and no name is ever sent while the POSTED text is the old
+// one. If this bump is deferred at ship time, revert this line and both
+// documents' "Last Updated" dates together, and the game simply stays off.
+//
+// ⚠ THE PAYOUT-SURFACE WARNING AT THE TOP OF THIS FILE STILL APPLIES, and
+// nothing in this bump widens it: the Daily Jam pays only from the game, never
+// from POST /api/me/accept-terms.
+export const TERMS_VERSION = '2026-11-18';
 
 // The first documents that disclose all-student deals. Not an alias of
 // TERMS_VERSION: that one moves with every future revision, while this one must
 // stay pinned to the revision that made the disclosure.
 export const EVERYONE_DEALS_TERMS_VERSION = '2026-10-18';
+
+// The first documents that disclose the Daily Jam (Policy §2.17: Anagram Jam
+// gets a stand-in id and the player's first name). Pinned like the one above.
+export const DAILY_JAM_TERMS_VERSION = '2026-11-18';
 
 // Shown in the consent modal. `path` is served by the static mount in server.js;
 // these open in a new tab so a student never loses their place in the flow.

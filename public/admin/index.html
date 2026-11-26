@@ -506,6 +506,69 @@
         </div>
       </div>
 
+      <!-- the Daily Jam (migration-071) -->
+      <div class="card">
+        <div class="card-head">
+          <h3>Daily Jam</h3>
+          <span id="dj-state" class="inc-state"></span>
+        </div>
+        <p class="muted">Anagram Jam's three words a day, played inside the app from a card on Home. Every word a student gets pays community points. WeRewards' server checks each one with Anagram Jam's server before paying, so nothing the game's page says can earn a point.</p>
+        <p class="muted"><strong>The budget is required.</strong> This pays every student, every day, for as long as it is on. When the budget runs out the points pause and the game carries on, and raising the budget pays the words it refused (from the last day or so).</p>
+
+        <form id="dj-form" class="inc-form" novalidate>
+          <div class="inc-field inc-field-wide">
+            <label class="vendor-edit-label" for="dj-name">Program name</label>
+            <input id="dj-name" class="nv-input" type="text" maxlength="80" autocomplete="off" required />
+          </div>
+
+          <div class="inc-field">
+            <label class="vendor-edit-label" for="dj-points">Points per word</label>
+            <input id="dj-points" class="nv-input" type="number" inputmode="numeric" min="1" max="10" step="1" />
+          </div>
+
+          <div class="inc-field">
+            <label class="vendor-edit-label" for="dj-words">Words paid a day</label>
+            <input id="dj-words" class="nv-input" type="number" inputmode="numeric" min="1" max="3" step="1" />
+            <span class="vendor-edit-hint">3 pays every word. 1 pays the first word they get each day.</span>
+          </div>
+
+          <div class="inc-field">
+            <label class="vendor-edit-label" for="dj-streak">Streak bonus (points)</label>
+            <input id="dj-streak" class="nv-input" type="number" inputmode="numeric" min="0" max="50" step="1" />
+            <span class="vendor-edit-hint">0 for none. A streak is days in a row they finished a word in WeRewards, got or not.</span>
+          </div>
+
+          <div class="inc-field">
+            <label class="vendor-edit-label" for="dj-every">Streak bonus every (days)</label>
+            <input id="dj-every" class="nv-input" type="number" inputmode="numeric" min="2" max="60" step="1" />
+          </div>
+
+          <div class="inc-field inc-field-wide">
+            <label class="vendor-edit-label" for="dj-budget">Total budget (points) <em class="nv-opt">(required)</em></label>
+            <input id="dj-budget" class="nv-input" type="number" inputmode="numeric" min="1" step="1" required />
+          </div>
+
+          <div class="inc-field">
+            <label class="vendor-edit-label" for="dj-starts">Starts <em class="nv-opt">(optional)</em></label>
+            <input id="dj-starts" class="nv-input" type="datetime-local" />
+          </div>
+
+          <div class="inc-field">
+            <label class="vendor-edit-label" for="dj-ends">Ends <em class="nv-opt">(optional)</em></label>
+            <input id="dj-ends" class="nv-input" type="datetime-local" />
+          </div>
+
+          <p id="dj-error" class="field-error" role="alert" hidden></p>
+          <p id="dj-note" class="inc-note" hidden></p>
+
+          <div class="inc-actions">
+            <button id="dj-save" class="btn-primary" type="submit">Create program</button>
+            <button id="dj-toggle" class="btn-ghost" type="button" hidden>Turn on</button>
+            <button id="dj-delete" class="btn-ghost inc-danger" type="button" hidden>Delete</button>
+          </div>
+        </form>
+      </div>
+
       <!-- referrals -->
       <div class="card">
         <div class="card-head">

@@ -62,6 +62,7 @@ import {
 import { publicSpotReviews, reviewSummariesOrEmpty } from './src/lib/reviews.js';
 import { howItWorksHtml, faqHtml, aboutHtml } from './src/lib/content-pages.js';
 import { supportHtml } from './src/lib/support-page.js';
+import { anagramJamUrl } from './src/lib/anagram-jam.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -94,6 +95,15 @@ app.set(
 // (scripts/build-client.js), so every script this page runs is same-origin.
 const supabaseOrigin = (() => {
   try { return new URL(process.env.SUPABASE_URL).origin; } catch { return ''; }
+})();
+
+// The Daily Jam (migration-071) is Anagram Jam's own page in a frame inside
+// Home's game sheet. With no frame-src, default-src 'self' refuses it outright,
+// so its origin is the one other site this app may put in a frame: only that
+// one, and only as a frame (nothing else here loads from it). ANAGRAM_JAM_URL
+// points it at a local copy for testing.
+const anagramJamOrigin = (() => {
+  try { return new URL(anagramJamUrl()).origin; } catch { return ''; }
 })();
 
 app.use(helmet({
@@ -140,6 +150,7 @@ app.use(helmet({
         supabaseOrigin,
         ...(sessionReplayEnabled ? posthogConnectOrigins() : []),
       ].filter(Boolean),
+      'frame-src': ["'self'", anagramJamOrigin].filter(Boolean),
       'object-src': ["'none'"],
       'base-uri': ["'self'"],
       'upgrade-insecure-requests': null, // don't force https in local dev

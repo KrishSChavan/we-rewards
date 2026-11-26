@@ -575,6 +575,12 @@ const BOOT_SCRIPTS = { supabase: '/supabase.js', InstallPrompt: '/install-prompt
   $('hub-collapse').addEventListener('pointerup', onHubDragEnd);
   $('hub-collapse').addEventListener('pointercancel', onHubDragEnd);
   $('community-card').addEventListener('click', onCommunityCardTap);
+  // The Daily Jam (migration-071): the card, the sheet, and the frame's messages
+  $('jam-card').addEventListener('click', openJamSheet);
+  $('jam-close').addEventListener('click', closeJamSheet);
+  $('jam-retry').addEventListener('click', retryJamFrame);
+  $('jam-frame').addEventListener('load', onJamFrameLoad);
+  window.addEventListener('message', onJamMessage);
   $('community-info-close').addEventListener('click', () => closeInfo('community-info', 'community-card'));
   $('community-info').addEventListener('click', (e) => { if (e.target === $('community-info')) closeInfo('community-info', 'community-card'); });
   // move-points sheet: picker + amount, then a one-way confirm
@@ -727,6 +733,7 @@ const BOOT_SCRIPTS = { supabase: '/supabase.js', InstallPrompt: '/install-prompt
     const historyCovered = !!document.querySelector('.overlay:not([hidden]), .info-overlay:not([hidden])')
       || !$('vendor').hidden;
     if (!historyCovered && historyScreenOpen()) { closeHistoryScreen(true); return; }
+    closeJamSheet();
     closeEarnSheet();
     closeAmbassadorSheet();
     closeReceiptSheet();
@@ -1310,6 +1317,7 @@ function render(session) {
     consentOk = false;          // next sign-in re-checks; never trust a stale pass
     hideConsentModal();
     dropEarnSheet();            // it lives at body level, so it would otherwise sit over the landing page
+    dropJamSheet();             // same, and its frame is signed in to the game as this student
     $('show-code-btn').classList.remove('is-hint');   // the next student may not be new
     dropAmbassadorSheet();      // same — and it names the previous student's code
     dropLinkSheet();            // same — and it holds the previous student's address
@@ -2548,6 +2556,7 @@ const GRANT_TITLES = {
   // part being paid for.
   referral_referrer: 'A friend joined with your invite',
   signup_domain: 'Signup bonus',
+  daily_game: 'Daily Jam',
 };
 
 function historyRow(tx) {
@@ -3180,9 +3189,19 @@ async function shareAmbassador() {
 // collapsed pill shows when the hub is shut.
 async function loadTier() {
   try {
-    const res = await authFetch('/api/me/tier');
+    // ?day= is the date where the student is: the Daily Jam card's day (migration-071)
+    const res = await authFetch(`/api/me/tier?day=${jamDay()}`);
     if (!res.ok) throw new Error();
-    renderTier(await res.json());
+    const t = await res.json();
+    // The Daily Jam card first, and on its own: a fault in it must not take the
+    // tier meter down with it, nor the other way round.
+    try {
+      renderJamCard(t.dailyGame);
+      claimJamOnOpen();
+    } catch (err) {
+      console.warn('[daily-jam] card', err);
+    }
+    renderTier(t);
   } catch {
     // keep the last state (or stay hidden) on a transient failure — but drop
     // the placeholder either way. The chip is allowed to be absent; a
@@ -3679,6 +3698,291 @@ function setCommunityPoints(next) {
   }
   if (next === prev) return;
   tickTo(el, prev, next);
+}
+
+/* ---------- home: the Daily Jam (migration-071) ----------
+   Anagram Jam's three words a day, in a sheet, paid in community points. The
+   card is painted from GET /api/me/tier's `dailyGame` (null: no game on, card
+   hidden). The sheet frames anagramjam.com/daily?embed=werewards with a
+   10-minute launch token from POST /api/me/games/anagram-jam/launch.
+
+   THE FRAME ONLY NUDGES. Its messages are checked against the origin we framed
+   AND the frame's own window, and even then a nudge only makes this page ask
+   the server to CLAIM — and the server asks Anagram Jam's server what the
+   student got, and pays for that. A forged message costs one extra claim.
+
+   Claims happen after each word (the nudge), when the sheet closes, and once
+   on a later app open the same day if the game was opened then. A claim lost
+   to a dead connection loses nothing: the words are Anagram Jam's record, and
+   the next claim pays them. */
+
+// Anagram Jam's app is iPhone-only (its own "Get the app" decides the same
+// way), so the sheet's "Open the app" link is offered there and nowhere else.
+const JAM_ON_IPHONE = /iPhone|iPod/.test(navigator.userAgent);
+
+const JAM_SEEN_KEY = 'wr-jam-seen:';       // + user id: they have opened it, so no NEW
+const JAM_PLAYED_KEY = 'wr-jam-played:';   // + user id: the day they last opened it
+const JAM_LEVELS = ['easy', 'medium', 'hard'];
+
+let jamGame = null;         // tier's dailyGame, kept current by claims; null = no game on
+let jamWords = null;        // the last claim's word states: { day, words: { easy: true|false|null } }
+let jamOrigin = null;       // the origin the frame was loaded from, while it is loaded
+let jamOpenSeq = 0;         // bumped by every open and close, so a late launch reply is dropped
+let jamClaiming = null;     // the claim in flight: nudges in a burst ride on it
+let jamClaimAgain = false;  // a nudge landed while one was in flight: claim once more after
+let jamOpenClaimDay = null; // the day this session's on-open claim ran for
+
+/** Today's date where the student is: a Daily Jam changes at their midnight. */
+function jamDay(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// Per student, and guarded like every other localStorage touch in this file.
+function jamGet(prefix) {
+  try { return localStorage.getItem(prefix + currentUserId); } catch { return null; }
+}
+function jamSet(prefix, value) {
+  try { localStorage.setItem(prefix + currentUserId, value); } catch { /* site data blocked: this session only */ }
+}
+
+const jamPts = (n) => `${n} pt${n === 1 ? '' : 's'}`;
+
+/** Paint the card from a tier's dailyGame (or hide it for null). */
+function renderJamCard(g) {
+  jamGame = g && g.day ? g : null;
+  const card = $('jam-card');
+  if (!jamGame) {
+    card.hidden = true;
+    return;
+  }
+  // A claim about another day does not describe this card.
+  if (jamWords && jamWords.day !== jamGame.day) jamWords = null;
+
+  const paid = new Set(jamGame.paid ?? []);
+  const states = jamWords?.words ?? {};
+  const got = JAM_LEVELS.filter((l) => paid.has(l) || states[l] === true);
+  const missed = JAM_LEVELS.filter((l) => !got.includes(l) && states[l] === false);
+  const done = got.length + missed.length >= JAM_LEVELS.length;
+
+  $('jam-num').textContent = `DAILY JAM #${jamGame.number}`;
+  $('jam-new').hidden = !!jamGet(JAM_SEEN_KEY);
+  for (const el of $('jam-words').querySelectorAll('i')) {
+    el.classList.toggle('is-got', got.includes(el.dataset.level));
+    el.classList.toggle('is-missed', missed.includes(el.dataset.level));
+  }
+
+  // Short on purpose: at phone width the line gets what the tiles and Play
+  // leave, about twenty characters, and the rules are in the sheet.
+  const per = jamPts(jamGame.pointsPerWord);
+  let line;
+  if (jamGame.paused) line = 'Points paused for now';
+  else if (done) line = jamGame.points ? `Done · +${jamPts(jamGame.points)}` : 'Done for today';
+  else if (got.length) line = `${got.length} of 3 · +${jamPts(jamGame.points ?? 0)}`;
+  else if (jamGame.wordsPerDay >= JAM_LEVELS.length) line = `+${per} a word`;
+  else if (jamGame.wordsPerDay === 1) line = `+${per} a day`;
+  else line = `+${per} a word, ${jamGame.wordsPerDay} a day`;
+  $('jam-line').textContent = line;
+  // The label says it in full, for a screen reader.
+  const said = jamGame.paused
+    ? 'Points are paused for now; the game is still on'
+    : done ? `Done for today${jamGame.points ? `, ${jamPts(jamGame.points)} earned` : ''}`
+      : got.length ? `${got.length} of 3 words got, ${jamPts(jamGame.points ?? 0)} earned today`
+        : `${per} for each word you get${jamGame.wordsPerDay < JAM_LEVELS.length ? `, up to ${jamGame.wordsPerDay} a day` : ''}`;
+
+  const go = $('jam-go');
+  go.textContent = done ? '✓ Done' : 'Play';
+  go.classList.toggle('is-done', done);
+  card.setAttribute('aria-label', `Daily Jam number ${jamGame.number}. ${said}.`);
+  card.hidden = false;
+}
+
+/** The line under the game: the rules, and what Anagram Jam is told. */
+function jamRules(g) {
+  const per = jamPts(g.pointsPerWord);
+  const words = g.wordsPerDay >= JAM_LEVELS.length
+    ? `+${per} for each word you get`
+    : `+${per} for ${g.wordsPerDay === 1 ? 'the first word' : `each of the first ${g.wordsPerDay} words`} you get each day`;
+  const streak = g.streakBonus > 0 ? `, +${g.streakBonus} for every ${g.streakEvery} days in a row` : '';
+  // "Only games played here count": the sheet links to the website and the
+  // app, and a Daily Jam played there pays nothing (the owner's decision 5).
+  return `${words}${streak}. Only games played here count. Anagram Jam gets your first name for its leaderboard, never your email.`;
+}
+
+function openJamSheet() {
+  if (!jamGame) return;
+  const ov = $('jam-modal');
+  if (ov.classList.contains('is-open')) return;
+  const seq = ++jamOpenSeq;
+  $('jam-earned').textContent = jamGame.points > 0 ? `+${jamGame.points} today` : '';
+  $('jam-rules').textContent = jamRules(jamGame);
+  $('jam-problem').hidden = true;
+  $('jam-loading').hidden = false;
+  $('jam-app').hidden = !JAM_ON_IPHONE;
+  ov.hidden = false;
+  void ov.offsetWidth;                // reflow so the slide-up runs
+  ov.classList.add('is-open');
+  $('jam-card').setAttribute('aria-expanded', 'true');
+  $('jam-close').focus({ preventScroll: true });
+  // Opened: no more NEW, and a later app open today claims once more, in case
+  // every claim this time fell on a dead connection.
+  jamSet(JAM_SEEN_KEY, '1');
+  jamSet(JAM_PLAYED_KEY, jamGame.day);
+  $('jam-new').hidden = true;
+  void loadJamFrame(seq);
+}
+
+/** Get a launch token and point the frame at the game. */
+async function loadJamFrame(seq) {
+  try {
+    const res = await authFetch('/api/me/games/anagram-jam/launch', { method: 'POST', body: '{}' });
+    const body = await res.json().catch(() => ({}));
+    if (seq !== jamOpenSeq) return;   // closed, or opened again, meanwhile
+    if (!res.ok) {
+      // Switched off since Home last looked: the card goes too.
+      if (body.error === 'GAME_OFF') renderJamCard(null);
+      showJamProblem(body.message || 'Couldn’t open the Daily Jam.', body.error !== 'GAME_OFF');
+      return;
+    }
+    jamOrigin = new URL(body.url).origin;
+    // The website link goes to the same Anagram Jam the frame shows (a local
+    // copy, when ANAGRAM_JAM_URL points at one for testing).
+    $('jam-site').href = `${jamOrigin}/`;
+    $('jam-frame').src = body.url;
+  } catch {
+    if (seq === jamOpenSeq) showJamProblem('No connection. Check it and try again.', true);
+  }
+}
+
+function retryJamFrame() {
+  $('jam-problem').hidden = true;
+  $('jam-loading').hidden = false;
+  void loadJamFrame(jamOpenSeq);
+}
+
+function showJamProblem(text, canRetry) {
+  $('jam-loading').hidden = true;
+  $('jam-problem-text').textContent = text;
+  $('jam-retry').hidden = !canRetry;
+  $('jam-problem').hidden = false;
+}
+
+// The game's own page draws its loading state from here on.
+function onJamFrameLoad() {
+  if (jamOrigin && $('jam-modal').classList.contains('is-open')) $('jam-loading').hidden = true;
+}
+
+function closeJamSheet() {
+  const ov = $('jam-modal');
+  if (ov.hidden || !ov.classList.contains('is-open')) return;   // already closing/closed
+  jamOpenSeq++;
+  ov.classList.remove('is-open');
+  const card = $('jam-card');
+  card.setAttribute('aria-expanded', 'false');
+  if ($('jam-panel').contains(document.activeElement)) card.focus({ preventScroll: true });
+  const played = !!jamOrigin;
+  setTimeout(() => {
+    if (ov.classList.contains('is-open')) return;   // opened again mid-slide
+    ov.hidden = true;
+    // The game stops: its clock, its sound and its connection.
+    $('jam-frame').src = 'about:blank';
+    jamOrigin = null;
+  }, 360);
+  if (played) void claimJam();
+}
+
+// Hard reset, no animation — for sign-out, same reason as dropEarnSheet(). The
+// frame goes first: it is signed in to the game as the student who just left.
+function dropJamSheet() {
+  jamOpenSeq++;
+  const ov = $('jam-modal');
+  ov.classList.remove('is-open');
+  ov.hidden = true;
+  $('jam-frame').src = 'about:blank';
+  jamOrigin = null;
+  jamGame = null;
+  jamWords = null;
+  jamClaimAgain = false;
+  jamOpenClaimDay = null;
+  $('jam-card').hidden = true;
+  $('jam-card').setAttribute('aria-expanded', 'false');
+}
+
+/**
+ * Ask the server to check today's words with Anagram Jam and pay what is owed.
+ * One at a time: nudges that land while a claim is out ride on it, and one more
+ * claim follows so a word finished mid-flight is not left for later.
+ */
+function claimJam() {
+  if (!jamGame) return Promise.resolve(null);
+  if (jamClaiming) {
+    jamClaimAgain = true;
+    return jamClaiming;
+  }
+  const day = jamDay();
+  jamClaiming = (async () => {
+    try {
+      const res = await authFetch('/api/me/games/anagram-jam/claim', { method: 'POST', body: JSON.stringify({ day }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (body.error === 'GAME_OFF') renderJamCard(null);
+        return null;
+      }
+      onJamClaimed(body);
+      return body;
+    } catch {
+      return null;   // the next claim pays it
+    } finally {
+      jamClaiming = null;
+      if (jamClaimAgain) {
+        jamClaimAgain = false;
+        void claimJam();
+      }
+    }
+  })();
+  return jamClaiming;
+}
+
+function onJamClaimed(c) {
+  if (typeof c.community === 'number') setCommunityPoints(c.community);
+  jamWords = { day: c.day, words: Object.fromEntries((c.words ?? []).map((w) => [w.level, w.solved])) };
+  if (jamGame && c.day === jamGame.day) {
+    renderJamCard({ ...jamGame, paid: c.paid ?? jamGame.paid, points: c.points ?? jamGame.points, paused: !!c.paused });
+  } else if (jamGame) {
+    void loadTier();   // past midnight since Home loaded: the card is about another day now
+  }
+  if (c.awarded > 0) showToast(`🧩  +${jamPts(c.awarded)} · Daily Jam`, 'gain');
+  $('jam-earned').textContent = c.points > 0 ? `+${c.points} today` : '';
+}
+
+/** Once a session, a claim for a day the game was opened on this device. */
+function claimJamOnOpen() {
+  if (!jamGame || jamOpenClaimDay === jamGame.day) return;
+  if (jamGet(JAM_PLAYED_KEY) !== jamGame.day) return;
+  jamOpenClaimDay = jamGame.day;
+  void claimJam();
+}
+
+/** The frame's messages: from the origin we framed, and its own window, only. */
+function onJamMessage(e) {
+  if (!jamOrigin || e.origin !== jamOrigin || e.source !== $('jam-frame').contentWindow) return;
+  const type = e.data && typeof e.data === 'object' ? e.data.type : null;
+  if (type === 'anagramjam:ready') $('jam-loading').hidden = true;
+  else if (type === 'anagramjam:word-done') void claimJam();
+  else if (type === 'anagramjam:token-expired') void refreshJamToken();
+}
+
+// A game left open past its token's 10 minutes asks for a new one, which goes
+// straight into the frame (it carries on where it was).
+async function refreshJamToken() {
+  const seq = jamOpenSeq;
+  try {
+    const res = await authFetch('/api/me/games/anagram-jam/launch', { method: 'POST', body: '{}' });
+    const body = await res.json().catch(() => ({}));
+    if (seq !== jamOpenSeq || !res.ok || !body.token || !jamOrigin) return;
+    $('jam-frame').contentWindow?.postMessage({ type: 'werewards:token', token: body.token }, jamOrigin);
+  } catch {
+    // The frame waits ten seconds for one, then says to close and reopen.
+  }
 }
 
 /* ---------- home: move community points (the transfer sheet) ----------

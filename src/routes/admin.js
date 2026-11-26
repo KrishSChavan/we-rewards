@@ -26,6 +26,7 @@ import { validReward, lockedRatio, validItemPrice, validStarterItems, starterIte
 import { validReferralConfig, runReferralSweep } from '../lib/referrals.js';
 import { validSignupConfig } from '../lib/signup-bonus.js';
 import { validBonusWindowConfig, invalidateBonusWindow, announceBroadcastFor } from '../lib/bonus-window.js';
+import { validDailyGameConfig, gameProblem } from '../lib/anagram-jam.js';
 import {
   getPoster, putPoster, deletePoster, readPoster, decodePosterBody,
   POSTER_MAX_BYTES, POSTER_EXTENSIONS,
@@ -2595,6 +2596,7 @@ const INCENTIVE_CONFIG_VALIDATORS = {
   referral: validReferralConfig,
   signup_domain: validSignupConfig,
   bonus_window: validBonusWindowConfig,
+  daily_game: validDailyGameConfig,
 };
 
 /**
@@ -2665,6 +2667,15 @@ export function validIncentive(body, { existingKind = null } = {}) {
 
   const budget = optionalBudget(body?.budgetPoints);
   if (budget.error) return { error: budget.error };
+  // ⚠ THE DAILY JAM NEEDS A BUDGET, for the mirror image of a bonus window's
+  // reason for refusing one. It pays every student, every day, for as long as
+  // it is switched on, with no end date required, so "unlimited" is a cost
+  // that grows with the student body forever. The budget is the only number
+  // that stops it, and an empty one pauses the points while the game carries
+  // on (src/lib/anagram-jam.js), so there is no cliff in setting one.
+  if (kind === 'daily_game' && budget.value == null) {
+    return { error: 'The Daily Jam needs a budget: it pays every student every day, and the budget is what stops it.' };
+  }
   if (budget.value != null && KINDS_WITHOUT_BUDGET.has(kind)) {
     return {
       error: 'A bonus window has no points budget — it multiplies the points each spot pays, '
@@ -2790,6 +2801,10 @@ router.get('/incentives', async (req, res, next) => {
         // test the panel always made: a program that has paid can only be
         // turned off, never deleted.
         locked: (row.spent_points ?? 0) > 0,
+        // The Daily Jam also needs its two secrets in this server's config and
+        // the terms that disclose it posted (src/lib/anagram-jam.js); the panel
+        // says which is missing, in a sentence.
+        gameProblem: row.kind === 'daily_game' ? gameProblem() : null,
       };
     }));
 
@@ -2836,6 +2851,7 @@ router.post('/incentives', async (req, res, next) => {
       // A brand new program is off and has announced nothing by definition.
       announced: null,
       locked: false,
+      gameProblem: data.kind === 'daily_game' ? gameProblem() : null,
     });
   } catch (err) {
     next(err);
