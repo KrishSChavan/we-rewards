@@ -1944,6 +1944,18 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
   border-top: 2px solid var(--hairline);
 }
 .vendor-map-cta[hidden] { display: none; }
+/* SHORT SCREENS: not pinned. Pinned, the bar plus the bottom nav take ~165px of
+   a 667px-tall screen, a quarter of it, and the bar sat on top of the rewards and
+   the Rate button below them. That is the screenshot App Review rejected 1.0 (2)
+   with: an iPhone app on iPad runs in a 375x667 window, and so does an iPhone
+   SE. Unpinned it is simply the last thing in the pane (the flex column still
+   holds it to the bottom edge when a spot is short), and the Map tab in the nav
+   is one tap away the whole time. A height query is safe in this direction:
+   where it misreads (mobile Safari below 15.4, see the short-screen note above
+   .home-actions.is-flat) it can only leave the bar pinned, as it always was. */
+@media (max-height: 700px) {
+  .vendor-map-cta { position: static; }
+}
 
 .vendor-map-btn {
   width: 100%;
@@ -2017,13 +2029,18 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
   background: var(--sky); border-radius: 0.9rem;
 }
 .ic-body { flex: 1; min-width: 0; }
-/* The title yields rather than painting through the price column beside it.
-   display:block is what makes text-overflow work at all on a span, and the
-   ellipsis is safe because tapping the row opens a sheet with the full name. */
+/* The title yields rather than painting through the price column beside it,
+   but over TWO lines before the ellipsis, not one. One line was too few on a
+   375pt-wide screen: "Free large pizza and a 2-liter" came out as "Free large
+   p…", which is the screenshot App Review rejected 1.0 (2) with (an iPhone app
+   on iPad runs in exactly that size of window). Same clamp as .vc-name; the
+   ellipsis is still safe because tapping the row opens a sheet with the full
+   name. overflow-wrap:anywhere so one long word breaks instead of pushing the
+   prices off the row. */
 .ic-title {
-  display: block;
   font-weight: 900; font-size: 1.15rem; line-height: 1.15; color: var(--ink);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .ic-status { font-size: 0.9rem; font-weight: 700; color: var(--success); margin-top: 0.2rem; }
 /* Its own right-hand column: up to two prices STACKED, not run together on one
@@ -3062,14 +3079,22 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
 }
 
 /* The name is the one column allowed to run out of room, so it is the one that
-   ellipsises. min-width: 0 on the grid track above is what actually permits it
+   gives. min-width: 0 on the grid track above is what actually permits it
    — without it the track resolves to min-content and a long name pushes the
-   points column off the row instead of truncating. */
+   points column off the row instead of truncating.
+   It WRAPS to two lines before it ellipsises. On one line a 375pt-wide screen
+   (an iPhone SE, and the window an iPhone app gets on iPad, where App Review
+   looked) cut "Happy Valley Bubble Tea" to "Happy Valley B…". The clamp sits on
+   .spot-title, the name alone, so a two-line name never pushes the rating line
+   below it out of the box. */
 .spot-name {
   min-width: 0;
-  font-weight: 800; font-size: 0.98rem;
+  font-weight: 800; font-size: 0.98rem; line-height: 1.2;
   color: var(--ink);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.spot-title {
+  overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .spot-sub {
   display: block;
@@ -3412,6 +3437,11 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
 @media (max-width: 760px) {
   .hero { grid-template-columns: 1fr; padding-top: 1.5rem; }
   .hero-card { margin-top: 1.5rem; }
+  /* Stacked, the card is 80% of the column, so a sticker 8% down the right
+     edge lands on "YOUR FAVORITE SPOT" and hides its last letters at 375px.
+     Lifted onto the card's top edge it still overlaps the card, as a sticker
+     should, but not the words. */
+  .chip-1 { top: -3%; }
   .steps { grid-template-columns: 1fr; }
 }
 
@@ -4606,6 +4636,19 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
 }
 
 .review-view { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 0.6rem; }
+/* On a 667px-tall screen (iPhone SE, and an iPhone app's window on iPad) the
+   form ran ~40px past the sheet's 88vh cap and "Post review" sat half off the
+   bottom until the sheet was scrolled. The big ⭐ is decoration (the five star
+   buttons right under the title already say what to do), so it is what goes.
+   The ⭐ was also what held the title below the ✕ (.detail-close is absolute,
+   0.9rem + 2.6rem from the top, against the card's 2.2rem padding), so the
+   title takes a margin that clears it, and the text box gives up a little
+   height so a spot name long enough to wrap the title still fits. */
+@media (max-height: 700px) {
+  #review-form-view > .detail-emoji { display: none; }
+  #review-form-view > .detail-title { margin-top: 1.4rem; }
+  #review-form-view > .review-body { min-height: 4rem; height: 4.5rem; }
+}
 .review-stars { display: flex; gap: 0.35rem; margin: 0.2rem 0 0.4rem; }
 .review-star {
   font-size: 2.4rem; line-height: 1; padding: 0.15rem 0.2rem;

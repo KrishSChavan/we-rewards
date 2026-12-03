@@ -6188,7 +6188,7 @@ function buildSpotRow(v) {
 
   row.innerHTML = `
     <span class="spot-mark" aria-hidden="true">${mark}</span>
-    <span class="spot-name">${escapeHtml(v.name)}${sub ? `<small class="spot-sub">${escapeHtml(sub)}</small>` : ''}</span>
+    <span class="spot-name"><span class="spot-title">${escapeHtml(v.name)}</span>${sub ? `<small class="spot-sub">${escapeHtml(sub)}</small>` : ''}</span>
     <span class="spot-points"><span class="spot-num">${v.balance ?? 0}</span><small>pts</small></span>
     <button class="spot-heart" type="button" aria-pressed="false">
       <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
