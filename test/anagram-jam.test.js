@@ -110,7 +110,7 @@ describe('launchToken', () => {
   });
 
   test('rides after the # in the frame address, so it reaches no server log', () => {
-    assert.equal(launchUrl('a.b.c', 'https://www.anagramjam.com'), 'https://www.anagramjam.com/daily/?embed=werewards#wr=a.b.c');
+    assert.equal(launchUrl('a.b.c', 'https://anagramjam.com'), 'https://anagramjam.com/daily/?embed=werewards#wr=a.b.c');
   });
 
   test('refuses to sign without a secret', () => {
@@ -347,7 +347,7 @@ describe('the app’s Content-Security-Policy', () => {
       const res = await fetch(`http://127.0.0.1:${listener.address().port}/legal/student-terms-of-service.html`);
       const csp = res.headers.get('content-security-policy') ?? '';
       const directive = (name) => (csp.split(';').map((d) => d.trim()).find((d) => d.startsWith(`${name} `)) ?? '');
-      assert.equal(directive('frame-src'), "frame-src 'self' https://www.anagramjam.com");
+      assert.equal(directive('frame-src'), "frame-src 'self' https://anagramjam.com");
       for (const other of ['script-src', 'connect-src', 'img-src', 'style-src', 'default-src']) {
         assert.ok(!directive(other).includes('anagramjam'), `${other} must not mention Anagram Jam`);
       }
@@ -372,7 +372,7 @@ describe('the sheet’s Open website / Open the app links', () => {
   });
 
   test('go to the website, and to the App Store page (the app has no link of its own to open)', () => {
-    assert.match(tag('jam-site'), /href="https:\/\/www\.anagramjam\.com\/"/);
+    assert.match(tag('jam-site'), /href="https:\/\/anagramjam\.com\/"/);
     assert.match(tag('jam-app'), /href="https:\/\/apps\.apple\.com\/app\/id6828193475"/);
   });
 

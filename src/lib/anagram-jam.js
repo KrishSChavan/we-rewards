@@ -78,7 +78,7 @@ const sharedSecret = () => env('ANAGRAM_JAM_SECRET');
 const playerKey = () => env('ANAGRAM_JAM_PLAYER_KEY');
 
 /** Where the game lives. ANAGRAM_JAM_URL overrides it (a local copy, for testing). */
-export const anagramJamUrl = () => (env('ANAGRAM_JAM_URL') || 'https://www.anagramjam.com').replace(/\/+$/, '');
+export const anagramJamUrl = () => (env('ANAGRAM_JAM_URL') || 'https://anagramjam.com').replace(/\/+$/, '');
 
 /**
  * Why this server cannot run the game, in a sentence for /admin, or null when
