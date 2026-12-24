@@ -390,6 +390,7 @@ const BOOT_SCRIPTS = { supabase: '/supabase.js', InstallPrompt: '/install-prompt
       : { storageKey: 'psu-student-auth' },
   });
   wireNativeOAuthCallback();
+  wireNativePush();
 
   // A camera-scanned punch link dies in ~90s, but sign-in takes minutes — swap
   // the token for a 10-minute hold right away (no auth needed), then claim it
@@ -1233,16 +1234,60 @@ async function signInWithGoogle() {
 // capacitor.config.json. Without it Capacitor treats the hop off we-rewards.com
 // as an external link and hands the whole flow to Safari, where the session is
 // written to a storage jar this webview cannot read. Verified in the simulator.
+//
+// In the iOS app none of that is used any more: Apple's own sheet slides up over
+// the app (WeRewardsNativePlugin.swift) and no web page opens at all. The web
+// route below is what browsers use, and app builds from before that plugin.
 async function signInWithApple() {
   $('auth-error').hidden = true;
-  // Routed through startOAuth like Google. Apple does not block embedded
-  // WebViews the way Google does, so this would have worked in place, but a
-  // second sign-in path with different mechanics is a second thing to debug at
-  // 2am. The system sheet is also where a student's Apple ID already is.
+  const native = nativePlugins()?.WeRewardsNative;
+  if (native?.signInWithApple && await signInWithAppleSheet(native)) return;
   const { error } = await startOAuth('apple');
   if (error) {
     $('auth-error').textContent = 'Couldn’t start sign-in. Try again in a moment.';
     $('auth-error').hidden = false;
+  }
+}
+
+/**
+ * Apple's native sheet. Returns true when the press has been dealt with, signed
+ * in or not; false only when Supabase is not set up to accept this app's tokens,
+ * where the web route still works and a working sign-in beats a tidy one.
+ */
+async function signInWithAppleSheet(native) {
+  const fail = () => {
+    $('auth-error').textContent = 'Couldn’t finish sign-in. Try again in a moment.';
+    $('auth-error').hidden = false;
+    return true;
+  };
+  let cred;
+  try {
+    cred = await native.signInWithApple();
+  } catch (err) {
+    // Closed the sheet, or pressed twice: they are looking at this screen
+    // already, so there is nothing to tell them.
+    if (err?.code === 'CANCELED' || err?.code === 'BUSY') return true;
+    return fail();
+  }
+  try {
+    const { data, error } = await sb.auth.signInWithIdToken({
+      provider: 'apple', token: cred.identityToken, nonce: cred.nonce,
+    });
+    if (error) {
+      if (!/audience/i.test(String(error.message))) return fail();
+      reportClientError('Apple sheet refused: add com.werewards.app to the Apple provider\'s Client IDs in Supabase');
+      return false;
+    }
+    // onAuthStateChange SIGNED_IN drives the UI from here. Apple hands the name
+    // over once, ever, and not inside the token, so it is saved now or lost.
+    // The refresh puts it in the token accept-terms reads the profile name from.
+    if (cred.fullName && !data?.user?.user_metadata?.full_name) {
+      const { error: nameErr } = await sb.auth.updateUser({ data: { full_name: cred.fullName } });
+      if (!nameErr) await sb.auth.refreshSession();
+    }
+    return true;
+  } catch {
+    return fail();
   }
 }
 
@@ -1340,6 +1385,7 @@ function render(session) {
     closeInfo('community-info', 'community-card');
     closeInfo('bonus-window-info', 'bonus-window');
     InstallPrompt.clearUser();  // stop keying install suppression to the signed-out user
+    stopWelcome();              // the tutorial sits over everything, and belongs to who just left
     // Only on a real sign-OUT, never on a signed-out render. render(null) runs
     // at least twice on any ordinary landing-page load (onAuthStateChange's
     // INITIAL_SESSION, then the explicit getSession), and an unconditional
@@ -1425,6 +1471,84 @@ function render(session) {
   // silent token refresh re-enters render() without reloading it.
   flushPendingTap();
   vendorsReady.then(flushPendingTap);
+
+  void runWelcome(session, [vendorsReady, dealsReady]);
+}
+
+/* ============================================================
+ * First run: the notification question (iOS app), then the tutorial
+ *
+ * One after the other, never together: iOS's prompt is a system alert that
+ * would land on top of the tutorial. Both come after the Terms sheet, because
+ * until that is accepted there is no account to attach a device to.
+ * ============================================================ */
+
+// Every button here is on Home or in the bottom bar. A step whose button is not
+// on screen (no receipt button, no spots yet) is skipped by tour.js.
+const TOUR_STEPS = [
+  { target: '#show-code-btn, #show-code-btn .tab-earn-disc', title: 'Earn',
+    text: 'Show this code at the counter when you pay. Your points land right away.' },
+  { target: '#hub-toggle', title: 'Your rewards',
+    text: 'See your points multiplier and any deals from your spots.' },
+  { target: '#community-card', title: 'Community points',
+    text: 'You get 50% back here on every visit. Tap to spend them at any spot.' },
+  { target: '#scan-receipt-btn', title: 'Receipt',
+    text: 'Forgot to show your code? Take a photo of your receipt instead.' },
+  { target: '#vendor-carousel .vendor-card:first-child', title: 'Your spots',
+    text: 'Tap a spot to see its rewards and trade points for free food.' },
+  { target: '.tab-btn[data-tab="1"]', title: 'Spots',
+    text: 'Every place you can earn, with search and favorites.' },
+  { target: '#nav-map', title: 'Map',
+    text: 'Find the spots closest to you.' },
+  { target: '.tab-btn[data-tab="2"]', title: 'Account',
+    text: 'Your history, notifications, dark mode and help.' },
+];
+
+const TOUR_SEEN_PREFIX = 'wr-tour-seen:';
+let welcomeRun = null;       // { uid } for the signed-in student, null when signed out
+
+async function runWelcome(session, loads) {
+  const uid = session.user?.id;
+  if (!uid || welcomeRun?.uid === uid) return;    // render() re-runs on every token refresh
+  const mine = { uid };
+  welcomeRun = mine;
+  try { await askNativePushFirst(); } catch (err) { console.warn('[push] first ask failed:', err?.message ?? err); }
+  if (!window.Tour || welcomeRun !== mine || await tourSeen(uid, session)) return;
+  await Promise.allSettled(loads);
+  // Wait for a quiet Home. Someone who arrived by scanning a spot's tag, or who
+  // is reading a sheet, gets it when they are back here rather than on top.
+  while (welcomeRun === mine) {
+    if (homeIsQuiet() && window.Tour.start(TOUR_STEPS, () => finishTour(uid))) return;
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+
+function stopWelcome() {
+  welcomeRun = null;
+  window.Tour?.stop();
+}
+
+function homeIsQuiet() {
+  return !document.hidden && !$('splash') && activeTab === TAB.home && !toastShowing && !pendingTap?.spot
+    && $('vendor').hidden && $('history-screen').hidden && $('hub-modal').hidden && $('install-guide').hidden
+    && !document.querySelector('.overlay:not([hidden]), .info-overlay:not([hidden])');
+}
+
+// Remembered on the ACCOUNT (Supabase user metadata) as well as the device, so a
+// student who has seen it on the website is not shown it again in the app. The
+// stored session can be an hour stale about that, hence asking for the user.
+async function tourSeen(uid, session) {
+  try { if (localStorage.getItem(TOUR_SEEN_PREFIX + uid)) return true; } catch { /* site data blocked */ }
+  let user = session.user;
+  try { user = (await sb.auth.getUser()).data?.user ?? user; } catch { /* offline: the session's copy will do */ }
+  return Boolean(user?.user_metadata?.tour_seen);
+}
+
+function finishTour(uid) {
+  // One step may have scrolled Home down to the spot cards.
+  $('hub-toggle').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  try { localStorage.setItem(TOUR_SEEN_PREFIX + uid, '1'); } catch { /* the account still remembers */ }
+  sb.auth.updateUser({ data: { tour_seen: true } }).catch(() => {});
 }
 
 /* ---------- add-to-home-screen: account entry point (trigger 5) ----------
@@ -1650,6 +1774,10 @@ async function ensureConsent(session) {
 }
 
 function openConsentModal(info) {
+  // Already up: a token refresh behind it re-runs the consent check, and
+  // redrawing would untick a box they have just ticked.
+  const ov = $('consent-modal');
+  if (!ov.hidden && ov.classList.contains('is-open')) return;
   // The gate is the answer for this visitor, so the splash has to come down —
   // it outranks every overlay in the stylesheet and would bury the modal.
   Splash.hide();
@@ -1679,7 +1807,6 @@ function openConsentModal(info) {
   $('consent-error').hidden = true;
   syncConsentButton();
 
-  const ov = $('consent-modal');
   ov.hidden = false;
   void ov.offsetWidth;                 // reflow so the slide-up transition runs
   ov.classList.add('is-open');
@@ -10205,7 +10332,9 @@ async function loadDeals() {
     // Only ask about notifications once there is something to be notified
     // about. A permission prompt before the first deal exists is a prompt
     // about nothing, and the browser only grants it once.
-    if (deals.length) void initPush();
+    // (The iPhone app asks up front instead, see askNativePushFirst, so there
+    // this only re-registers the device.)
+    if (deals.length || nativePush()) void initPush();
     else syncDealAlertUi();
   } catch { /* deals are a nice-to-have — never let them break the app */ }
 }
@@ -10277,6 +10406,8 @@ function dropDealsSheet() {
   deals = [];
   dealsLoaded = false;
   pushReady = null;
+  nativeTokenSent = false;    // the next student has to claim this phone for themselves
+  nativeWantsOn = false;
   dealAlertsOn = true;
   dealEmailsOn = true;
   remindersOn = true;
@@ -10354,6 +10485,7 @@ function onDealTap(d) {
 // failure is caught around the subscribe alone now, so the state it leaves is
 // reported (pushReady stays false) and syncDealAlertUi offers the retry.
 async function initPush() {
+  if (nativePush()) return initNativePush();
   try {
     // Latched AFTER the support guard, not before: on a platform where push
     // isn't available yet (an iOS tab before Add to Home Screen) this costs one
@@ -10423,8 +10555,9 @@ function syncDealAlertUi() {
   const state = $('deals-alert-state');
   const optin = $('deals-optin');
   const fix = $('deals-alert-fix');
-  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-  const perm = supported ? Notification.permission : null;
+  const native = Boolean(nativePush());
+  const supported = native || ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
+  const perm = supported ? pushPermission() : null;
 
   let label = '';
   let showOptin = false;
@@ -10434,7 +10567,7 @@ function syncDealAlertUi() {
     // Only worth saying on iOS, where installing genuinely unlocks it. Anywhere
     // else "unsupported" is a dead end the student cannot act on.
     label = isIosSafariTab() ? 'add to home screen for alerts' : '';
-  } else if (!vapidKey) {
+  } else if (native ? !nativePushServer : !vapidKey) {
     label = '';                                    // server has push disabled — not their problem
   } else if (perm === 'denied') {
     label = 'alerts blocked';
@@ -10543,6 +10676,7 @@ function askNotificationPermission() {
  * @returns {Promise<boolean>} whether alerts are genuinely on now
  */
 async function enablePushAlerts(permPromise) {
+  if (nativePush()) return enableNativePush();
   // The caller started the permission request inside its gesture; if it didn't,
   // this is still correct, just liable to be refused.
   const permP = permPromise ?? askNotificationPermission();
@@ -10625,16 +10759,20 @@ async function retryPushSubscribe() {
   btn.disabled = true;
   btn.textContent = 'Fixing…';
   try {
-    if (!vapidKey) await initPush();
-    // Throw the browser's own subscription away first. This path is reached
-    // precisely when the endpoint we hold is unusable, and getSubscription()
-    // would otherwise hand the same dead one back to be re-uploaded.
-    try {
-      const reg = await swReady();
-      const sub = await reg.pushManager.getSubscription();
-      if (sub) await sub.unsubscribe();
-    } catch { /* nothing to drop */ }
-    await subscribePush();
+    if (nativePush()) {
+      await registerNativePush();
+    } else {
+      if (!vapidKey) await initPush();
+      // Throw the browser's own subscription away first. This path is reached
+      // precisely when the endpoint we hold is unusable, and getSubscription()
+      // would otherwise hand the same dead one back to be re-uploaded.
+      try {
+        const reg = await swReady();
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) await sub.unsubscribe();
+      } catch { /* nothing to drop */ }
+      await subscribePush();
+    }
     pushReady = true;
     dealAlertsOn = true;
     pushFailNote = '';
@@ -10733,6 +10871,161 @@ function urlBase64ToUint8Array(base64String) {
   return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
 }
 
+/* ---------- notifications in the iPhone app ----------
+   Everything above is web push, which Apple does not offer inside an App Store
+   app. There, iOS itself is asked: it shows its own prompt (once, ever), gives
+   this phone a device token, and the server sends to that through Apple
+   (src/lib/apns.js). From there on it is the same switch, the same caps and the
+   same deals.
+
+   nativePush() is null in every browser and in app builds that predate the
+   plugin, so nothing above changes for them. */
+
+let nativePerm = null;          // 'granted' | 'denied' | 'prompt', null until iOS has been asked
+let nativePushServer = false;   // the server holds an Apple push key
+let nativeTokenSent = false;    // this phone's token has reached the server for THIS student
+let nativeWantsOn = false;      // they went to Settings from the switch, so a Yes there means on
+let nativeTokenWaiter = null;
+let nativeRegistering = null;   // one registration at a time: the first ask and a deals load can overlap
+const NATIVE_ENDPOINT_KEY = 'wr-ios-push-endpoint';
+
+function nativePush() {
+  return nativePlugins()?.PushNotifications ?? null;
+}
+
+// One answer to "may we notify here", in the browser's words, whichever of the
+// two is being asked. null = this device cannot be asked at all.
+function pushPermission() {
+  if (nativePush()) return nativePerm === 'prompt' ? 'default' : nativePerm;
+  return 'Notification' in window ? Notification.permission : null;
+}
+
+function wireNativePush() {
+  const push = nativePush();
+  if (!push) return;
+  const settle = (err, token) => { nativeTokenWaiter?.(err, token); nativeTokenWaiter = null; };
+  push.addListener('registration', (t) => settle(null, t?.value));
+  push.addListener('registrationError', (e) => settle(new Error(e?.error || 'iOS could not register this phone.')));
+  push.addListener('pushNotificationActionPerformed', (e) => {
+    if (e?.actionId === 'tap') openNotificationUrl(e.notification?.data?.url);
+  });
+}
+
+// The same three destinations sw.js picks between: a spot, the deals list, or
+// just the app. The plugin holds a tap that LAUNCHED the app until boot() adds
+// the listener, which can be before sign-in has been checked, hence the stash.
+function openNotificationUrl(url) {
+  const spot = readSpotParam(url);
+  if (spot) { queueSpot(spot); return; }
+  let q;
+  try { q = new URL(url, location.origin).searchParams; } catch { return; }
+  if (!q.has('deal') && !q.has('deals')) return;
+  if ($('app').hidden) pendingDealLink = { id: q.get('deal') };
+  else openDealsSheet(q.get('deal'));
+}
+
+function registerNativePush() {
+  nativeRegistering ??= sendNativeToken().finally(() => { nativeRegistering = null; });
+  return nativeRegistering;
+}
+
+async function sendNativeToken() {
+  const token = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { nativeTokenWaiter = null; reject(new Error('Apple’s push service timed out')); }, 15_000);
+    nativeTokenWaiter = (err, value) => { clearTimeout(timer); if (err || !value) reject(err ?? new Error('no token')); else resolve(value); };
+    nativePush().register().catch((err) => nativeTokenWaiter?.(err));
+  });
+  let sandbox = false;
+  try { sandbox = (await nativePlugins()?.WeRewardsNative?.pushEnvironment())?.sandbox === true; } catch { /* a store build */ }
+  const res = await authFetch('/api/me/push/subscribe-ios', { method: 'POST', body: JSON.stringify({ token, sandbox }) });
+  if (!res.ok) throw new Error(`subscribe failed: ${res.status}`);
+  nativeTokenSent = true;
+  try { localStorage.setItem(NATIVE_ENDPOINT_KEY, (await res.json()).endpoint); } catch { /* only costs the clean-up below */ }
+}
+
+// Switched off in iOS Settings. Apple still answers "delivered" for a phone that
+// will show nothing, so while the server holds this phone it believes it reached
+// the student and never falls back to email. Take the phone off the list.
+async function dropNativeEndpoint() {
+  let endpoint = null;
+  try { endpoint = localStorage.getItem(NATIVE_ENDPOINT_KEY); } catch { /* site data blocked */ }
+  if (!endpoint) return;
+  const res = await authFetch('/api/me/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) });
+  if (!res.ok) return;                       // kept, so the next open tries again
+  nativeTokenSent = false;
+  try { localStorage.removeItem(NATIVE_ENDPOINT_KEY); } catch { /* as above */ }
+}
+
+async function readNativePushState() {
+  if (!nativePushServer) {
+    const res = await authFetch('/api/me/push/public-key');
+    if (res.ok) nativePushServer = (await res.json())?.ios === true;
+  }
+  nativePerm = (await nativePush().checkPermissions())?.receive ?? null;
+}
+
+// Runs with every deals load, which includes each return to the app: that is
+// what notices a permission changed in Settings, and what re-sends the token,
+// since Apple may change it between launches. Never prompts.
+async function initNativePush() {
+  try {
+    await readNativePushState();
+    if (nativePerm === 'denied') await dropNativeEndpoint();
+    if (nativePerm === 'granted' && nativePushServer && (dealAlertsOn || nativeWantsOn)
+        && (!nativeTokenSent || pushReady === false)) {
+      await finishNativeEnable();
+    }
+  } catch (err) {
+    console.warn('[push] setup failed:', err?.message ?? err);
+  }
+  setDealsToggle(dealAlertsOn);
+  syncDealAlertUi();
+}
+
+// Permission is granted; make it true on the server too. The route records the
+// opt-in along with the token.
+async function finishNativeEnable() {
+  dealAlertsOn = true;
+  nativeWantsOn = false;
+  try {
+    await registerNativePush();
+    pushReady = true;
+    pushFailNote = '';
+    return true;
+  } catch (err) {
+    pushReady = false;
+    pushFailNote = pushErrorNote(err);
+    console.warn('[push] iOS registration failed:', err?.message ?? err);
+    return false;
+  }
+}
+
+async function enableNativePush() {
+  if (!nativePushServer || nativePerm === null) await readNativePushState();
+  if (!nativePushServer) {
+    // Checked BEFORE the prompt: iOS shows it once, and a Yes to notifications
+    // nobody can send would be spent for nothing.
+    pushFailNote = 'Deal alerts aren\'t available right now. Try again later.';
+    return false;
+  }
+  if (nativePerm !== 'granted') nativePerm = (await nativePush().requestPermissions())?.receive ?? null;
+  if (nativePerm !== 'granted') return false;
+  return finishNativeEnable();
+}
+
+/** The first thing a student sees after signing in to the iPhone app. */
+async function askNativePushFirst() {
+  if (!nativePush()) return;
+  await readNativePushState();
+  if (nativePerm !== 'prompt' || !nativePushServer) return;
+  await enableNativePush();
+  setDealsToggle(dealAlertsOn);
+  syncDealAlertUi();
+  if (nativePerm === 'denied') {
+    showToast('No problem. To turn notifications on later, go to Account → Deal alerts.', 'note', 5000);
+  }
+}
+
 /* ---------- account: the deal-alerts switch ---------- */
 
 // The switch shows what actually happens, not what the server has on file: a
@@ -10747,12 +11040,15 @@ function urlBase64ToUint8Array(base64String) {
 // the answer. `null` means not yet known, and is treated as fine rather than
 // flickering the switch off on every load.
 function setDealsToggle(on) {
-  const supported = 'Notification' in window;
-  const blocked = supported && Notification.permission === 'denied';
-  const granted = supported && Notification.permission === 'granted';
+  const perm = pushPermission();
+  const blocked = perm === 'denied';
+  const granted = perm === 'granted';
   const reachable = pushReady !== false;
   $('deals-toggle').setAttribute('aria-checked', on && granted && reachable ? 'true' : 'false');
-  $('deals-toggle').disabled = blocked;
+  // A browser that blocked us is a dead end from here. In the iPhone app the
+  // switch still does something: it opens the Settings page that undoes it.
+  $('deals-toggle').disabled = blocked && !nativePush();
+  if (nativePush()) $('deals-blocked-note').textContent = 'Notifications are off for WeRewards. Tap the switch to open Settings and allow them.';
   $('deals-blocked-note').hidden = !blocked;
   // The reminders note is a statement ABOUT this switch, so it is re-derived
   // whenever this one is repainted (a permission change, a lost endpoint).
@@ -10762,6 +11058,14 @@ function setDealsToggle(on) {
 async function onDealsToggle() {
   const wasOn = $('deals-toggle').getAttribute('aria-checked') === 'true';
   const next = !wasOn;
+  // iOS never shows its prompt a second time, so a student who said No and has
+  // changed their mind is taken to the one screen that can change it. Coming
+  // back to the app re-reads the answer (visibilitychange → loadDeals).
+  if (next && nativePush() && nativePerm === 'denied') {
+    nativeWantsOn = true;
+    try { await nativePlugins()?.WeRewardsNative?.openSettings(); } catch { /* the note under the switch still says where */ }
+    return;
+  }
   // Turning ON is asked for here but not granted here: it needs a permission
   // prompt and a round trip, either of which can fail or never come back. So the
   // switch does NOT move yet. It used to move optimistically, which is how it
@@ -10814,7 +11118,7 @@ async function onDealsToggle() {
   // won't let me" unless the reason is said HERE, at the switch being touched.
   // The hub's repair line is a different screen entirely. An explicit Block is
   // the one case with its own note (deals-blocked-note, via setDealsToggle).
-  const denied = 'Notification' in window && Notification.permission === 'denied';
+  const denied = pushPermission() === 'denied';
   const showWhy = next && !ok && Boolean(pushFailNote) && !denied;
   $('deals-fail-note').textContent = showWhy ? pushFailNote : '';
   $('deals-fail-note').hidden = !showWhy;

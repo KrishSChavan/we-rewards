@@ -1916,6 +1916,13 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
    gain or a loss and stands off the page in both themes. Navy was tried first
    and all but vanished against dark mode's navy cards. */
 .points-toast.info { background: var(--ink); color: var(--paper); }
+/* The same, for a sentence too long for one line: it wraps instead of running
+   off both sides of the phone. */
+.points-toast.note {
+  background: var(--ink); color: var(--paper);
+  width: max-content; max-width: calc(100vw - 2rem); white-space: normal;
+  border-radius: 1rem; font-size: 0.95rem; font-weight: 800; line-height: 1.35; text-align: center;
+}
 
 /* flex-grow so a short spot (one reward, no punch card) still fills the pane and
    leaves .vendor-map-cta on the bottom edge rather than floating it halfway up
@@ -4837,3 +4844,33 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
   .jam-panel { transition: none; }
   .jam-spinner { animation-duration: 2.4s; }
 }
+
+/* ---------- first-time tutorial (tour.js) ----------
+   The shade is one enormous box-shadow thrown by the ring, so the hole is the
+   ring's own box and always has its rounded corners. Above every sheet (60) and
+   under the boot splash (100). The root swallows every tap behind it. */
+.tour { position: fixed; inset: 0; z-index: 90; overflow: hidden; touch-action: none; animation: tour-in 220ms ease; }
+.tour[hidden] { display: none; }
+@keyframes tour-in { from { opacity: 0; } }
+.tour-ring {
+  position: absolute; border-radius: 1.1rem;
+  box-shadow: 0 0 0 3px #fff, 0 0 0 200vmax rgba(6, 12, 24, 0.66);
+  transition: left 260ms ease, top 260ms ease, width 260ms ease, height 260ms ease;
+}
+.tour-box {
+  position: absolute; width: min(20rem, calc(100vw - 24px));
+  padding: 1rem 1.1rem 0.85rem; border-radius: 1rem;
+  background: var(--card); color: var(--ink);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  transition: left 260ms ease, top 260ms ease;
+}
+.tour-title { margin: 0; font-size: 1.1rem; font-weight: 900; }
+.tour-text { margin: 0.3rem 0 0; font-size: 0.95rem; font-weight: 600; line-height: 1.4; color: var(--muted); }
+.tour-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 0.8rem; }
+.tour-count { font-size: 0.8rem; font-weight: 700; color: var(--muted); }
+.tour-skip, .tour-next { min-height: 2.75rem; font-size: 0.95rem; font-weight: 800; border-radius: 0.75rem; }
+.tour-skip { padding: 0 0.6rem; margin-left: -0.6rem; color: var(--muted); }
+.tour-next { min-width: 5.2rem; padding: 0 1.1rem; background: var(--success); color: #fff; }
+:root[data-theme="dark"] .tour-next { color: #06281a; }
+.tour-skip:focus-visible, .tour-next:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .tour { animation: none; } .tour-ring, .tour-box { transition: none; } }

@@ -42,6 +42,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 /// inset back into itself, and it could never shrink again when the window goes
 /// back to full screen.
 final class WindowControlsAwareBridgeViewController: CAPBridgeViewController {
+    /// Runs before the page loads, so the plugin is there for its first script.
+    override func capacitorDidLoad() {
+        super.capacitorDidLoad()
+        bridge?.registerPluginInstance(WeRewardsNativePlugin())
+    }
+
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         clearWindowControls()

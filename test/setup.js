@@ -69,6 +69,8 @@ for (const key of [
   'RESEND_API_KEY',        // sends mail
   'VAPID_PUBLIC_KEY',      // sends push
   'VAPID_PRIVATE_KEY',
+  'APNS_KEY_P8',           // sends push to iPhones
+  'APNS_KEY_ID',
   'POSTHOG_API_KEY',       // sends analytics
   'GEMINI_API_KEY',        // spends receipt-scanning quota
   'STRIPE_SECRET_KEY',     // moves money

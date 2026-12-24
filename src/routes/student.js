@@ -15,6 +15,7 @@ import { pointsFor } from '../lib/rewards.js';
 import { TERMS_VERSION, TERMS_DOCUMENTS } from '../lib/terms.js';
 import { isUuid } from '../lib/ids.js';
 import { getVapidPublicKey } from '../lib/push.js';
+import { apnsEnabled, apnsEndpoint, APNS_PLACEHOLDER } from '../lib/apns.js';
 import { claimNearby } from '../lib/nearby.js';
 import { logNotification, deviceLabelFromUA, notificationLogState } from '../lib/notification-log.js';
 import { verifyPunchToken, punchBindingHash, punchTimezone, PUNCH_BINDING_COOKIE } from '../lib/punch.js';
@@ -2517,9 +2518,13 @@ router.post('/deals/open', requireConsent, async (req, res, next) => {
 
 /* ---------- push subscriptions + the student's own switch ---------- */
 
-/** GET /api/me/push/public-key — null when the server has no VAPID keys. */
+/**
+ * GET /api/me/push/public-key — null when the server has no VAPID keys.
+ * `ios` says whether we can reach the App Store app (APNs). The app asks before
+ * raising iOS's permission prompt, which iOS only ever shows once.
+ */
 router.get('/push/public-key', requireConsent, (req, res) => {
-  res.json({ publicKey: getVapidPublicKey() });
+  res.json({ publicKey: getVapidPublicKey(), ios: apnsEnabled });
 });
 
 // How long to stop asking for push_subscriptions.device_label after the
@@ -2550,13 +2555,13 @@ function isMissingDeviceLabel(error) {
  *
  * Resolves to `{ error }` like a supabase-js call; the caller decides to throw.
  */
-export async function upsertStudentPushSubscription({ endpoint, p256dh, auth, userId, userAgent }) {
+export async function upsertStudentPushSubscription({ endpoint, p256dh, auth, userId, userAgent, deviceLabel = null }) {
   const row = { endpoint, p256dh, auth, user_id: userId, role: 'student' };
   const write = (r) => supabaseAdmin.from('push_subscriptions').upsert(r, { onConflict: 'endpoint' });
   // No label (no or unrecognised UA) means the column is left out of the
   // upsert, so a re-subscribe from the same endpoint keeps the label it had
   // instead of overwriting it with null.
-  const label = deviceLabelFromUA(userAgent);
+  const label = deviceLabel ?? deviceLabelFromUA(userAgent);
   if (!label || Date.now() < deviceLabelMissingUntil) return write(row);
   const result = await write({ ...row, device_label: label });
   if (!isMissingDeviceLabel(result?.error)) return result;
@@ -2596,6 +2601,40 @@ router.post('/push/subscribe', requireConsent, async (req, res, next) => {
       .upsert({ user_id: req.user.id, push_opt_in: true, updated_at: new Date().toISOString() },
               { onConflict: 'user_id' });
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/me/push/subscribe-ios  { token, sandbox? }
+ * The App Store app's half of the route above: iOS gives it a device token, not
+ * a web push subscription. Stored in the same table as the APNs URL for that
+ * device (src/lib/apns.js), re-posted on every launch because Apple can change
+ * the token whenever it likes. `sandbox` is a build run from Xcode.
+ */
+router.post('/push/subscribe-ios', requireConsent, async (req, res, next) => {
+  try {
+    const endpoint = apnsEndpoint(req.body?.token, { sandbox: req.body?.sandbox === true });
+    if (!endpoint) {
+      return res.status(400).json({ error: 'BAD_SUBSCRIPTION', message: 'That device token looks invalid.' });
+    }
+    const { error } = await upsertStudentPushSubscription({
+      endpoint,
+      p256dh: APNS_PLACEHOLDER,
+      auth: APNS_PLACEHOLDER,
+      userId: req.user.id,
+      deviceLabel: 'iPhone app',   // the WebView's user agent would read "iPhone Safari"
+    });
+    if (error) throw error;
+    const { error: stateErr } = await supabaseAdmin
+      .from('student_notify_state')
+      .upsert({ user_id: req.user.id, push_opt_in: true, updated_at: new Date().toISOString() },
+              { onConflict: 'user_id' });
+    if (stateErr) throw stateErr;
+    // The phone keeps this so it can take itself back off (/push/unsubscribe)
+    // when notifications are switched off in iOS Settings.
+    res.json({ ok: true, endpoint });
   } catch (err) {
     next(err);
   }

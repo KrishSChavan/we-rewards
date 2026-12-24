@@ -103,7 +103,7 @@ terminal needs to act, say what you are doing out loud rather than cutting away.
 | # | What to show | Why Apple asked |
 | --- | --- | --- |
 | 1 | Tap the app icon on the Home Screen. Let the splash and sign-in screen appear. | "must begin with launching the app" |
-| 2 | **Registration.** Tap *Continue with Apple* (or Google) with a fresh account → the system sheet → the "One quick thing" consent screen → tick the box → *Agree & create my account* → land on Home. | account registration flow |
+| 2 | **Registration.** Tap *Continue with Apple* (or Google) with a fresh account → the system sheet → the "One quick thing" consent screen → tick the box → *Agree & create my account* → the iOS notification prompt → land on Home, where a short skippable tutorial points at each button. | account registration flow |
 | 3 | Account tab → *Sign out*. Then sign back in with the demo email + password: tap *Vendor? Sign in with your terminal email and password*, type them, *Sign in*. | login flow, and it proves the credentials in the Notes field work |
 | 4 | **Home.** The per-spot point balances. Then tap **Earn**, the raised button in the middle of the bottom bar: the rotating 6-digit identity code and its QR. | the core screen |
 | 5 | **Earning.** Hold the phone's code up to the laptop's terminal camera (or type the 6 digits into the terminal). Show the terminal awarding, then cut back to the phone as the balance updates. | the typical user flow |
@@ -222,7 +222,7 @@ THIRD-PARTY SERVICES
   Anagram Jam         - the Daily Jam word game (anagramjam.com), shown in an
                         embedded web view. Receives a pseudonymous player ID
                         and first name. Privacy Policy sections 2.17 and 4.
-  Web Push (VAPID)    - opt-in notifications
+  Apple Push (APNs)   - opt-in notifications in the iOS app
   Heroku              - hosting
   Stripe              - billing for partner RESTAURANTS only, on the separate
                         staff web terminal. No payment interface exists

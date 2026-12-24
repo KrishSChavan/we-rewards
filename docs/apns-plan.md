@@ -3,7 +3,31 @@
 Written 2026-10-12 alongside migration-064. That migration gave reminders and
 announcements an email fallback, which is what reaches lapsed students **today**
 on every platform. This file is the other half: the reason the iOS app needs
-native push at all, and what it takes. Nothing here is built yet.
+native push at all, and what it takes.
+
+> **BUILT 2026-12-24.** `src/lib/apns.js` sends, `POST /api/me/push/subscribe-ios`
+> registers, and the app asks right after the first sign-in (`askNativePushFirst`
+> in `public/student/app.js`). Two things below were done differently:
+> - **§2.3 needed no migration.** A device is stored as its APNs URL
+>   (`https://api.push.apple.com/3/device/<token>`) in the existing `endpoint`
+>   column, so every reachability test in SQL works unchanged.
+> - **No Background Modes capability.** These are ordinary visible alerts.
+>
+> **To switch it on**, in this order:
+> 1. DONE, nothing to change (checked 2026-12-24): `com.werewards.app` already
+>    has **Push Notifications** and **Sign in with Apple** on, and the installed
+>    "WeRewards App Store" profile (de226899, 2026-12-03) carries both. A signed
+>    Release archive with the new entitlements succeeded.
+> 2. Key CREATED 2026-12-24: "WeRewards Push", key ID `H4A6DX7N86`, Production
+>    only, limited to `com.werewards.app` (Apple allows Sandbox & Production only
+>    on a key that covers every app). TestFlight and the App Store use Production;
+>    a build run on a phone straight from Xcode will NOT get pushes with it.
+>    Both `APNS_*` values are set on Heroku (v216, 2026-12-24).
+> 3. Supabase → Authentication → Providers → Apple → **Client IDs**: add
+>    `com.werewards.app` AFTER the existing Services ID, comma separated (the web
+>    flow uses the first one). Without it the native sheet falls back to the page.
+> 4. Deploy to production, then archive a new build. The simulator can show the
+>    prompt but a real iPhone (TestFlight) is the only full test.
 
 ---
 

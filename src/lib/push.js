@@ -9,7 +9,12 @@
 // can never collide, but the role column is what actually keeps a student from
 // being handed an operator alert: every read here filters on it.
 //
-// Fully optional — with no VAPID keys in the env nothing is ever sent, so local
+// Two transports, one table: a browser's endpoint goes out through web-push, and
+// an iPhone running the App Store app (an api.push.apple.com endpoint, see
+// apns.js) goes out through APNs. sendToSubscriptionsDetailed is the only place
+// that tells them apart, so no caller has to.
+//
+// Fully optional — with no VAPID or APNS keys in the env nothing is ever sent, so local
 // setups without keys work unchanged. The one thing that still happens is the
 // operator-push log row saying push is not configured (see notifyAdmins).
 //
@@ -22,13 +27,17 @@
 import webpush from 'web-push';
 import { supabaseAdmin } from './supabase.js';
 import { logNotification, serviceOf, redactSecrets } from './notification-log.js';
+import { apnsEnabled, sendApns, isApnsEndpoint, isDeadToken } from './apns.js';
 
 const PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
 const PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
 
-export const pushEnabled = Boolean(PUBLIC_KEY && PRIVATE_KEY);
+const webPushEnabled = Boolean(PUBLIC_KEY && PRIVATE_KEY);
 
-if (pushEnabled) {
+/** Can this server push to ANYBODY? True with either transport configured. */
+export const pushEnabled = webPushEnabled || apnsEnabled;
+
+if (webPushEnabled) {
   webpush.setVapidDetails(
     process.env.VAPID_SUBJECT || 'mailto:admin@example.com',
     PUBLIC_KEY,
@@ -36,9 +45,42 @@ if (pushEnabled) {
   );
 }
 
-/** The key a browser needs to subscribe; null when push is disabled. */
+/** The key a browser needs to subscribe; null when web push is disabled. */
 export function getVapidPublicKey() {
-  return pushEnabled ? PUBLIC_KEY : null;
+  return webPushEnabled ? PUBLIC_KEY : null;
+}
+
+/** One device, by whichever transport its endpoint belongs to. Throws with
+    `dead: true` when the row can never work again and should be pruned. */
+async function sendToOne(s, payload, body) {
+  if (isApnsEndpoint(s?.endpoint)) {
+    if (!apnsEnabled) throw new Error('iPhone push is not configured');
+    const { status, reason } = await sendApns(s.endpoint, payload);
+    if (status === 200) return { statusCode: status };
+    throw Object.assign(new Error(reason || `APNs answered ${status}`), {
+      statusCode: status, dead: isDeadToken(status, reason),
+    });
+  }
+  if (!webPushEnabled) throw new Error('web push is not configured');
+  try {
+    return await webpush.sendNotification(
+      { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+      body
+    );
+  } catch (err) {
+    // Four codes mean this endpoint is permanently unusable, not merely
+    // unlucky:
+    //   404/410 — the browser dropped it (unsubscribed, permission revoked);
+    //   401/403 — it was minted against a DIFFERENT VAPID keypair than the one
+    //             we sign with, so every future send is rejected identically.
+    // The 401/403 pair matters because claim_campaign_pushes only checks that
+    // SOME row exists for the student: keeping a rejected row means the
+    // student is claimed, their cooldown and daily cap are spent, and nothing
+    // is delivered — forever. Pruning is what lets the client mint a fresh
+    // subscription on its next pass.
+    // (Web push only. A 403 from APNs is about our own key: see isDeadToken.)
+    throw Object.assign(err, { dead: [401, 403, 404, 410].includes(err?.statusCode) });
+  }
 }
 
 /**
@@ -73,10 +115,7 @@ export async function sendToSubscriptionsDetailed(subs, payload) {
       error: null,
     };
     try {
-      const res = await webpush.sendNotification(
-        { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-        body
-      );
+      const res = await sendToOne(s, payload, body);
       device.ok = true;
       device.status = Number.isInteger(res?.statusCode) ? res.statusCode : null;
       return device;
@@ -87,22 +126,12 @@ export async function sendToSubscriptionsDetailed(subs, payload) {
         // web-push puts the push service's response body in err.body (a string);
         // anything else there is not worth showing, so fall back to the message.
         String((typeof err?.body === 'string' && err.body.trim()) || err?.message || err || 'send failed'),
-        [s?.endpoint, s?.p256dh, s?.auth],
+        [s?.endpoint, ...(isApnsEndpoint(s?.endpoint) ? [] : [s?.p256dh, s?.auth])],
       // Longer than the 120 the log stores: toRow redacts token-shaped runs and
       // THEN cuts, and a cut made here first could leave a fragment too short
       // for it to recognise.
       ).slice(0, 300);
-      // Four codes mean this endpoint is permanently unusable, not merely
-      // unlucky:
-      //   404/410 — the browser dropped it (unsubscribed, permission revoked);
-      //   401/403 — it was minted against a DIFFERENT VAPID keypair than the one
-      //             we sign with, so every future send is rejected identically.
-      // The 401/403 pair matters because claim_campaign_pushes only checks that
-      // SOME row exists for the student: keeping a rejected row means the
-      // student is claimed, their cooldown and daily cap are spent, and nothing
-      // is delivered — forever. Pruning is what lets the client mint a fresh
-      // subscription on its next pass.
-      if (code === 401 || code === 403 || code === 404 || code === 410) {
+      if (err?.dead) {
         // `pruned` reports what the database said, not what we asked for: the
         // admin log showing "removed" for a row that is still there would send
         // the operator looking in the wrong place.

@@ -11,5 +11,10 @@
       "*.google.com",
       "appleid.apple.com"
     ]
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": ["banner", "list", "sound"]
+    }
   }
 }
