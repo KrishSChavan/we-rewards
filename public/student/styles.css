@@ -4855,8 +4855,9 @@ button { font-family: inherit; border: none; cursor: pointer; background: none; 
 .tour-ring {
   position: absolute; border-radius: 1.1rem;
   box-shadow: 0 0 0 3px #fff, 0 0 0 200vmax rgba(6, 12, 24, 0.66);
-  transition: left 260ms ease, top 260ms ease, width 260ms ease, height 260ms ease;
+  transition: left 260ms ease, top 260ms ease, width 260ms ease, height 260ms ease, border-radius 260ms ease;
 }
+.tour-ring.is-round { border-radius: 50%; }
 .tour-box {
   position: absolute; width: min(20rem, calc(100vw - 24px));
   padding: 1rem 1.1rem 0.85rem; border-radius: 1rem;

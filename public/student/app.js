@@ -1486,7 +1486,7 @@ function render(session) {
 // Every button here is on Home or in the bottom bar. A step whose button is not
 // on screen (no receipt button, no spots yet) is skipped by tour.js.
 const TOUR_STEPS = [
-  { target: '#show-code-btn, #show-code-btn .tab-earn-disc', title: 'Earn',
+  { target: '#show-code-btn .tab-earn-disc', round: true, title: 'Earn',
     text: 'Show this code at the counter when you pay. Your points land right away.' },
   { target: '#hub-toggle', title: 'Your rewards',
     text: 'See your points multiplier and any deals from your spots.' },

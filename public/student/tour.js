@@ -13,6 +13,7 @@
   'use strict';
 
   const PAD = 6;       // breathing room between a button and the ring
+  const ROUND_PAD = 4; // tighter for a circle, so it stops short of the Earn label
   const GAP = 14;      // ring to box
   const EDGE = 12;     // box to the edge of the screen
 
@@ -25,22 +26,17 @@
     return r.width > 0 && r.height > 0;
   }
 
-  // A step's hole is the box around everything its selector matches: the Earn
-  // button is a circle poking out of the top of the bar plus its label.
   function targets(step) {
     return [...document.querySelectorAll(step.target)].filter(visible);
   }
 
+  // `round: true` on a step is for a round button (Earn): the ring is a circle.
   function rectOf(step) {
-    const els = targets(step);
-    if (!els.length) return null;
-    const rs = els.map((el) => el.getBoundingClientRect());
-    return {
-      left: Math.min(...rs.map((r) => r.left)) - PAD,
-      top: Math.min(...rs.map((r) => r.top)) - PAD,
-      right: Math.max(...rs.map((r) => r.right)) + PAD,
-      bottom: Math.max(...rs.map((r) => r.bottom)) + PAD,
-    };
+    const el = targets(step)[0];
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const pad = step.round ? ROUND_PAD : PAD;
+    return { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
   }
 
   function build() {
@@ -123,6 +119,7 @@
     run.i = i;
     run.drawn = '';
     const step = run.steps[i];
+    ui.ring.classList.toggle('is-round', Boolean(step.round));
     ui.title.textContent = step.title;
     ui.text.textContent = step.text;
     ui.count.textContent = `${i + 1} of ${run.steps.length}`;
